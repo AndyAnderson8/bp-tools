@@ -3,6 +3,7 @@
 from typing import Any
 from unittest import mock
 
+from bp_tools.core import wallet as wallet_mod
 from bp_tools.core.wallet import WalletCache, WalletRegistry
 
 
@@ -33,7 +34,9 @@ def test_get_uses_cache_within_interval() -> None:
     client.get_me.assert_called_once()
 
 
-def test_get_refreshes_when_stale() -> None:
+def test_get_refreshes_when_stale(monkeypatch) -> None:
+    # Freeze the clock so both reads land in the same tick, as on fast machines.
+    monkeypatch.setattr(wallet_mod.time, "time", lambda: 1000.0)
     client = _client()
     cache = WalletCache(client, refresh_seconds=0)
 

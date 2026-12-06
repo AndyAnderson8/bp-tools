@@ -48,7 +48,7 @@ class WalletCache:
 
     def get(self, force: bool = False) -> dict[str, int]:
         """Return cached balances, refreshing first if stale or *force* is set."""
-        stale = time.time() - self._refreshed_at > self._refresh_seconds
+        stale = time.time() - self._refreshed_at >= self._refresh_seconds
         if force or stale or not self._balances:
             return self.refresh()
         return self._balances

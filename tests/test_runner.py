@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest import mock
 
+from bp_tools.core import runner as runner_mod
 from bp_tools.core.config import AppConfig, UserToken
 from bp_tools.core.runner import build_bots, create_api_clients, tick_bot
 
@@ -40,6 +41,18 @@ def test_tick_waits_for_interval() -> None:
 
     tick_bot(bot, now=100.0, last_run=last_run)  # type: ignore[arg-type]
     tick_bot(bot, now=100.0, last_run=last_run)  # type: ignore[arg-type]
+
+    assert bot.runs == 1
+
+
+def test_tick_waits_for_interval_on_a_young_clock(monkeypatch) -> None:
+    """A machine up for less than *now* seconds must not rerun early."""
+    monkeypatch.setattr(runner_mod.time, "monotonic", lambda: 50.0)
+    bot = CountingBot()
+    last_run = {bot.name: 0.0}
+
+    tick_bot(bot, now=100.0, last_run=last_run)  # type: ignore[arg-type]
+    tick_bot(bot, now=105.0, last_run=last_run)  # type: ignore[arg-type]
 
     assert bot.runs == 1
 
