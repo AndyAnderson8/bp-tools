@@ -143,3 +143,38 @@ def test_buy_is_rate_limited_on_the_trading_tier() -> None:
 
     assert client._tier_for("POST", "/items/9/buy") == "trading"
     assert client._limiters["trading"]._limit == 10
+
+
+def test_get_trades_requests_the_page() -> None:
+    client = ApiClient(token="t")
+    client._session.request = mock.Mock(  # type: ignore[method-assign]
+        return_value=_response(200, {"data": []})
+    )
+
+    client.get_trades(page=2)
+
+    method, url = client._session.request.call_args.args
+    assert (method, url.endswith("/trades")) == ("GET", True)
+    assert client._session.request.call_args.kwargs["params"] == {"page": 2}
+
+
+def test_accept_trade_posts_and_uses_the_trading_tier() -> None:
+    client = ApiClient(token="t")
+    client._session.request = mock.Mock(  # type: ignore[method-assign]
+        return_value=_response(200, {"data": {"status_id": 1}})
+    )
+
+    client.accept_trade(500)
+
+    method, url = client._session.request.call_args.args
+    assert (method, url.endswith("/trades/500/accept")) == ("POST", True)
+    assert client._tier_for("POST", "/trades/500/accept") == "trading"
+
+
+def test_dry_run_accept_trade_never_hits_the_network() -> None:
+    client = ApiClient(token="t", dry_run=True)
+    client._session.request = mock.Mock()  # type: ignore[method-assign]
+
+    client.accept_trade(500)
+
+    client._session.request.assert_not_called()

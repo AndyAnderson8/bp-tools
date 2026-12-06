@@ -88,6 +88,7 @@ dev-mode: false                     # true = skip the sniper's role-restriction 
 | trade_currency | `121ce010-69e4-41c0-84af-0aac360b32df` |
 | rare_snagger | `8e61f94d-9ac5-4ca9-b1d9-ef60f0aa6a05` |
 | rare_offerer | `a3c2e7f1-5b8d-4f9a-b6e2-d9f1a4c8e3b7` |
+| network_trades | `b74aa307-f286-4dae-801c-43aaf6f5ab4a` |
 
 ### Running
 
@@ -206,6 +207,10 @@ The framework ships with a tiered rate limiter configured via `rate_limits.yaml`
 | Bot | Description | README |
 |-----|-------------|--------|
 | `item_sniper` | Auto-buy new and restocked shop items | [README](bp_tools/tools/item_sniper/README.md) |
+| `trade_currency` | Place currency exchange orders between bits and credits | [README](bp_tools/tools/trade_currency/README.md) |
+| `rare_snagger` | Buy rares listed far below their value | [README](bp_tools/tools/rare_snagger/README.md) |
+| `rare_offerer` | Send low credit offers on rares | [README](bp_tools/tools/rare_offerer/README.md) |
+| `network_trades` | Accept trades sent between your own accounts | [README](bp_tools/tools/network_trades/README.md) |
 
 ## Contributing
 

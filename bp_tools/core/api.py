@@ -385,6 +385,24 @@ class ApiClient:
         return self.delete(f"/offers/{offer_id}")
 
     # ------------------------------------------------------------------
+    # Trades
+    # ------------------------------------------------------------------
+
+    def get_trades(self, *, page: int = 1) -> dict[str, Any]:
+        """
+        ``GET /trades`` — pending trades you sent or received.
+        """
+        return self.get("/trades", params={"page": page})
+
+    def accept_trade(self, trade_id: int) -> dict[str, Any]:
+        """
+        ``POST /trades/{id}/accept`` — accept a trade sent to you.
+
+        Items and credits move immediately. Only the receiver can accept.
+        """
+        return self.post(f"/trades/{trade_id}/accept")
+
+    # ------------------------------------------------------------------
     # Currency Exchange
     # ------------------------------------------------------------------
 
