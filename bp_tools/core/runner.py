@@ -297,7 +297,9 @@ def tick_bot(
             b.last_error = str(exc)
             log_event(f"[{b.name}] tick failed: {exc}", level="ERROR")
         b.last_run_at = time.time()
-        last_run[b.name] = time.monotonic()
+        # Measure the next interval from the end of this run, on the same
+        # clock as *now* (in the run loop they are the same clock anyway).
+        last_run[b.name] = max(now, time.monotonic())
 
 
 def run_bots(

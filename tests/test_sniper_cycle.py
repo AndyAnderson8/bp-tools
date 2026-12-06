@@ -4,6 +4,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from log_capture import capture_logs
 
 from bp_tools.core.config import AppConfig, UserToken
 from bp_tools.core.runner import RunnerContext
@@ -63,9 +64,7 @@ def bot(monkeypatch: pytest.MonkeyPatch):
     b = botmod.ItemSniperBot(ctx=ctx, config=cfg, poll_interval=0)
     b._seed_tracker = lambda: None  # type: ignore[method-assign]
     b.initialize()
-    logs: list[str] = []
-    b._log = lambda msg, *_: logs.append(msg)  # type: ignore[method-assign]
-    return b, client, logs
+    return b, client, capture_logs(b)
 
 
 def test_update_queues_newly_listed_item(bot) -> None:

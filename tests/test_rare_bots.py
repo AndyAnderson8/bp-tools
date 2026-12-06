@@ -4,6 +4,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from log_capture import capture_logs
 
 from bp_tools.core.api import ApiError
 from bp_tools.core.config import AppConfig, UserToken
@@ -94,8 +95,7 @@ def test_offerer_logs_other_errors(offerer) -> None:
     bot, client = offerer
     client.make_offer.side_effect = ApiError(500, "/items/11/offers", "boom")
     bot.update()
-    logged: list[str] = []
-    bot._log = lambda msg, *_: logged.append(msg)  # type: ignore[method-assign]
+    logged = capture_logs(bot)
 
     bot.execute()
 
