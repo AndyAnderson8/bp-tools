@@ -50,7 +50,9 @@ class ScriptedWeb:
 def bot(monkeypatch: pytest.MonkeyPatch) -> botmod.ItemSniperBot:
     monkeypatch.setattr(botmod, "WebSession", ScriptedWeb)
     client = mock.Mock()
-    client.get_me.return_value = {"data": {"wallets": {"credits": 1000, "bits": 0}}}
+    client.get_me.return_value = {
+        "data": {"username": "Revolt", "wallets": {"credits": 1000, "bits": 0}}
+    }
     client.get_inventory.return_value = {"data": [], "meta": {"last_page": 1}}
     ctx = RunnerContext(
         config=AppConfig(users=[UserToken("Revolt", "t", "pw")], tools={}),
@@ -165,3 +167,17 @@ def test_web_limiter_uses_trading_budget(bot) -> None:
     limiter = bot._web_limiter("Revolt")
 
     assert (limiter._limit, limiter._window) == (10, 60)
+
+
+def test_wallet_log_shows_each_limit_once(bot) -> None:
+    lines = _logs(bot)
+    bot._ctx.wallets.refresh("Revolt")
+    bot.config = ItemSniperConfig.from_dict(
+        {"users": [{"username": "Revolt", "max-credits": 200, "max-bits": 300}]}
+    )
+
+    bot._log_wallets()
+
+    assert lines == [
+        "[Revolt] Wallet — 1,000 credits (limit: 200), 0 bits (limit: 300)"
+    ]
