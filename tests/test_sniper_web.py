@@ -4,6 +4,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from log_capture import capture_logs
 
 from bp_tools.core.config import AppConfig, UserToken
 from bp_tools.core.runner import RunnerContext
@@ -65,9 +66,7 @@ def bot(monkeypatch: pytest.MonkeyPatch) -> botmod.ItemSniperBot:
 
 
 def _logs(bot: botmod.ItemSniperBot) -> list[str]:
-    lines: list[str] = []
-    bot._log = lambda msg, *_: lines.append(msg)  # type: ignore[method-assign]
-    return lines
+    return capture_logs(bot)
 
 
 def test_successful_web_buy_is_recorded(bot, monkeypatch) -> None:

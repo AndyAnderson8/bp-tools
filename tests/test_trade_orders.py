@@ -3,6 +3,7 @@
 from unittest import mock
 
 import pytest
+from log_capture import capture_logs
 
 from bp_tools.core.config import AppConfig, UserToken
 from bp_tools.core.runner import RunnerContext
@@ -29,9 +30,7 @@ def bot(monkeypatch: pytest.MonkeyPatch):
         clients={"Revolt": client},
     )
     b = CurrencyExchangeBot(ctx=ctx, config=cfg, poll_interval=60)
-    logs: list[str] = []
-    b._log = lambda msg, *_: logs.append(msg)  # type: ignore[method-assign]
-    b._logs = logs  # type: ignore[attr-defined]
+    b._logs = capture_logs(b)  # type: ignore[attr-defined]
     return b, client
 
 
