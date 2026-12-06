@@ -44,20 +44,51 @@ Copy the example config and fill in your tokens:
 ```yaml
 # config.yaml
 api_tokens:
-  - username: "YourUsername"
+  - username: "YourUsername"        # used by tools that reference this name
     token: "your_api_token_here"
+    password: "..."                 # optional: needed for item_sniper web purchases
+    2fa-pin: "123456"               # optional: one-time email PIN if the account has 2FA
+
+# Optional: only these accounts receive round-robin catalog/public GET requests.
+# Omit to rotate across every configured API account.
+read-usernames:
+  - "ScraperAccount"
 
 tools:
-  - name: item_sniper
+  - uuid: 2a0b9214-7f29-41f2-b913-067ff45fc778   # item_sniper (see table below)
     enabled: true
+    poll-interval: 2                # seconds; omit to use the bot's default
     config:
       users:
         - username: "YourUsername"
           rares-only: true          # only buy rare/limited items
-          # max-credits: 10000      # optional per-user spending cap
+          # max-credits: 10000      # optional per-item spending cap
           # max-bits: 50000
-      credit-to-bits-ratio: 50     # used to pick cheapest currency
+      credit-to-bits-ratio: 50      # used to pick the cheapest currency
+
+dev-mode: false                     # true = skip the sniper's role-restriction wait
 ```
+
+**Rules**
+
+- Every tool entry needs a `uuid`. The table below lists them.
+- A tool names its accounts with `username: X` (one account), `usernames: [X, Y]`,
+  or, for item_sniper, `users:` with per-account settings.
+- `poll-interval` is optional; when it's omitted the bot's built-in interval is used.
+- A tool with an invalid config is skipped with a message. The other tools still start.
+- `read-usernames` optionally limits round-robin shared/catalog GET traffic to a
+  dedicated account pool. Account-specific reads (such as `/me` and inventory) stay
+  on the account they belong to.
+  Mutations still use their configured target account. If omitted, shared GETs rotate
+  across every configured API account.
+
+| Tool | UUID |
+|------|------|
+| item_sniper | `2a0b9214-7f29-41f2-b913-067ff45fc778` |
+| trade_currency | `121ce010-69e4-41c0-84af-0aac360b32df` |
+| rare_snagger | `8e61f94d-9ac5-4ca9-b1d9-ef60f0aa6a05` |
+| rare_offerer | `a3c2e7f1-5b8d-4f9a-b6e2-d9f1a4c8e3b7` |
+| network_trades | `b74aa307-f286-4dae-801c-43aaf6f5ab4a` |
 
 ### Running
 
@@ -73,6 +104,39 @@ python -m bp_tools --config config.yaml
 | `--sleep N` | Seconds between polling cycles (default: `0.1`) |
 | `--dry-run` | Print mutating requests instead of sending them |
 | `--list` | List enabled tools and exit |
+| `--tui` | Full-screen terminal UI: toggle bots with `space`, quit with `q` (needs `pip install .[tui]`) |
+
+### Docker / Unraid
+
+Docker is optional; the Python installation above still works. The image includes Python and runs the standard CLI. It needs no published ports.
+
+1. Create a persistent config directory and copy the example into it:
+
+   ```bash
+   mkdir -p docker-config
+   cp config.yaml docker-config/config.yaml
+   ```
+
+2. Edit `docker-config/config.yaml` with your API tokens and bot settings. Keep this directory private: it also holds SQLite caches and trusted-device session cookies under `data/`.
+3. Build and start from the repository directory:
+
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f
+   ```
+
+The container reads `/config/config.yaml` and writes its state under `/config/data`. Edit the host config file and run `docker compose restart` to apply changes. To update the code, pull the repository and run `docker compose up -d --build` again. Use `docker compose down` to stop it; the config directory remains on the host.
+
+On Unraid, set `BP_TOOLS_CONFIG_DIR=/mnt/user/appdata/bp-tools` in a `.env` file beside `compose.yaml`, put your `config.yaml` in that directory, then run the same Compose commands from an Unraid terminal or a Compose manager. The container runs as UID 99 and GID 100 by default (Unraid's `nobody:users`); ensure that account can write to the appdata directory. If your host uses different ownership, set `PUID` and `PGID` in the same `.env` file. No separate Python container or network port is needed.
+
+To use Unraid's **Add Container** screen instead, first build the image with `docker build -t bp-tools:local .`, set **Repository** to `bp-tools:local`, and add a path mapping from `/mnt/user/appdata/bp-tools` to `/config`. Keep the default command and set the container user to `99:100`.
+
+## Tests
+
+```bash
+pip install .[dev]
+pytest
+```
 
 ## Writing Your Own Bot
 
@@ -143,6 +207,10 @@ The framework ships with a tiered rate limiter configured via `rate_limits.yaml`
 | Bot | Description | README |
 |-----|-------------|--------|
 | `item_sniper` | Auto-buy new and restocked shop items | [README](bp_tools/tools/item_sniper/README.md) |
+| `trade_currency` | Place currency exchange orders between bits and credits | [README](bp_tools/tools/trade_currency/README.md) |
+| `rare_snagger` | Buy rares listed far below their value | [README](bp_tools/tools/rare_snagger/README.md) |
+| `rare_offerer` | Send low credit offers on rares | [README](bp_tools/tools/rare_offerer/README.md) |
+| `network_trades` | Accept trades sent between your own accounts | [README](bp_tools/tools/network_trades/README.md) |
 
 ## Contributing
 

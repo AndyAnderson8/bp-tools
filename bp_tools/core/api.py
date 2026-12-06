@@ -3,27 +3,51 @@
 import fnmatch
 import time
 from collections import deque
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Optional
 
-import yaml
 from requests import Response, Session
 
-from bp_tools.core.constants import BASE_URL
-from bp_tools.core.utils import color_print as print
+from bp_tools.core.constants import BASE_URL, RATE_LIMITS
+from bp_tools.core.utils import log_event, log_print as print
+from bp_tools.core.utils import sleep_with_status
 
-# Fallback defaults if no rate_limits.yaml is found
-_DEFAULT_RATE_LIMITS: dict[str, Any] = {
-    "tiers": {
-        "default": {"limit": 60, "window": 60},
-        "write": {"limit": 30, "window": 60},
-        "trading": {"limit": 10, "window": 60},
-    },
-    "routes": {},
-}
+# Fallback when the server omits Retry-After. Repeated 429s back off up to five
+# minutes; valid Retry-After values are followed as sent by the API.
+RATE_LIMIT_COOLDOWN_SECONDS = 60.0
+RATE_LIMIT_MAX_COOLDOWN_SECONDS = 300.0
 
 
-class _RateLimiter:
+@dataclass
+class _AccountRateLimitState:
+    """Rate-limit pause shared by clients using the same API token."""
+
+    paused_until: float = 0.0
+    consecutive_429s: int = 0
+
+
+class ApiError(RuntimeError):
+    """Non-2xx response from the API."""
+
+    def __init__(
+        self,
+        status_code: int,
+        path: str,
+        detail: object,
+        *,
+        account: str | None = None,
+        retry_after: float | None = None,
+        is_backoff: bool = False,
+    ) -> None:
+        account_label = f" [{account}]" if account else ""
+        super().__init__(f"{status_code} {path}{account_label}: {detail}")
+        self.status_code = status_code
+        self.account = account
+        self.retry_after = retry_after
+        self.is_backoff = is_backoff
+
+
+class RateLimiter:
     """Per-tier sliding-window rate limiter."""
 
     def __init__(self, limit: int, window: int) -> None:
@@ -40,27 +64,13 @@ class _RateLimiter:
         if len(self._timestamps) >= self._limit:
             sleep_for = self._timestamps[0] + self._window - now
             if sleep_for > 0:
-                print(
-                    f"Rate limit ({self._limit}/{self._window}s) — sleeping {sleep_for:.1f}s"
+                sleep_with_status(
+                    "_rate_limit",
+                    f"Rate limit ({self._limit}/{self._window}s)"
+                    f" — sleeping {sleep_for:.1f}s",
+                    sleep_for,
                 )
-                time.sleep(sleep_for)
         self._timestamps.append(time.monotonic())
-
-
-def load_rate_limits(path: Optional[Path] = None) -> dict[str, Any]:
-    """
-    Load rate limits from a YAML file.
-
-    :param path: Path to ``rate_limits.yaml``. If ``None``, searches CWD.
-    :returns: Parsed rate-limits dict.
-    """
-    if path is None:
-        path = Path.cwd() / "rate_limits.yaml"
-    if path.exists():
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    return _DEFAULT_RATE_LIMITS
 
 
 class ApiClient:
@@ -76,11 +86,14 @@ class ApiClient:
         token: str,
         rate_limits: Optional[dict[str, Any]] = None,
         dry_run: bool = False,
+        username: str | None = None,
+        account_rate_limit_state: _AccountRateLimitState | None = None,
     ) -> None:
         """
         :param token: BrickPlanet API token (Bearer).
         :param rate_limits: Parsed rate-limits dict (from ``load_rate_limits``).
         :param dry_run: If True, mutating requests (POST/DELETE) are printed instead of sent.
+        :param username: Account name for useful rate-limit diagnostics.
         """
         self._session = Session()
         self._session.headers.update(
@@ -91,18 +104,31 @@ class ApiClient:
             }
         )
         self.dry_run = dry_run
+        self.username = username
+        self._account_rate_limit_state = (
+            account_rate_limit_state or _AccountRateLimitState()
+        )
 
         # Rate limiting
-        rl = rate_limits or _DEFAULT_RATE_LIMITS
+        rl = rate_limits or RATE_LIMITS
         tiers_raw = rl.get("tiers", {})
-        self._limiters: dict[str, _RateLimiter] = {}
+        self._limiters: dict[str, RateLimiter] = {}
         for tier_name, tier_cfg in tiers_raw.items():
-            self._limiters[tier_name] = _RateLimiter(
+            self._limiters[tier_name] = RateLimiter(
                 limit=int(tier_cfg.get("limit", 60)),
                 window=int(tier_cfg.get("window", 60)),
             )
 
         self._routes: dict[str, str] = rl.get("routes", {})
+
+    @property
+    def _paused_until(self) -> float:
+        """Compatibility accessor for the shared account cooldown deadline."""
+        return self._account_rate_limit_state.paused_until
+
+    @_paused_until.setter
+    def _paused_until(self, value: float) -> None:
+        self._account_rate_limit_state.paused_until = value
 
     # ------------------------------------------------------------------
     # Low-level helpers
@@ -123,14 +149,89 @@ class ApiClient:
         if limiter:
             limiter.acquire()
 
-    def _handle_429(self, response: Response) -> bool:
-        """Sleep on server-side 429 as a fallback. Returns True if retryable."""
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[dict[str, Any]] = None,
+        json_body: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """
+        Send a rate-limited request and return the parsed JSON body.
+
+        A 429 pauses requests for this account until Retry-After expires.
+        Repeated 429s without that header use exponential backoff. Requests
+        are never retried automatically.
+        Any other non-2xx response raises :class:`ApiError`.
+        """
+        self._raise_if_paused(path)
+        url = f"{BASE_URL}{path}"
+        self._rate_limit(method, path)
+        response = self._session.request(method, url, params=params, json=json_body)
         if response.status_code == 429:
-            retry_after = int(response.headers.get("Retry-After", "5"))
-            print(f"429 Too Many Requests — sleeping {retry_after}s")
-            time.sleep(retry_after)
-            return True
-        return False
+            cooldown = self._pause(response)
+            headers = response.headers
+            limit = headers.get("X-RateLimit-Limit")
+            remaining = headers.get("X-RateLimit-Remaining")
+            account = self.username or "current account"
+            detail = f"[backoff] paused for {cooldown:.0f}s after API rate limit"
+            notice = (
+                f"API rate limit reached for {account} on {path}; "
+                f"pausing requests for {cooldown:.0f}s (Retry-After)."
+            )
+            if limit is not None or remaining is not None:
+                notice += f" Limit={limit or '?'}; remaining={remaining or '?'}"
+            log_event(notice, level="WARN")
+            raise ApiError(
+                429,
+                path,
+                detail,
+                account=self.username,
+                retry_after=cooldown,
+            )
+        if not response.ok:
+            try:
+                detail = response.json()
+            except Exception:
+                detail = response.text
+            raise ApiError(response.status_code, path, detail, account=self.username)
+        self._account_rate_limit_state.consecutive_429s = 0
+        return response.json()
+
+    def _paused_for(self) -> float:
+        return max(0.0, self._paused_until - time.monotonic())
+
+    def _pause(self, response: Response) -> float:
+        """Start an account-wide cooldown and return its duration in seconds."""
+        try:
+            retry_after = float(response.headers.get("Retry-After", ""))
+        except ValueError:
+            retry_after = 0.0
+        if retry_after > 0:
+            cooldown = retry_after
+        else:
+            state = self._account_rate_limit_state
+            state.consecutive_429s += 1
+            cooldown = min(
+                RATE_LIMIT_COOLDOWN_SECONDS * 2 ** (state.consecutive_429s - 1),
+                RATE_LIMIT_MAX_COOLDOWN_SECONDS,
+            )
+        self._paused_until = max(self._paused_until, time.monotonic() + cooldown)
+        return cooldown
+
+    def _raise_if_paused(self, path: str) -> None:
+        """Fail fast, without a network call, while a cooldown is active."""
+        remaining = self._paused_for()
+        if remaining > 0:
+            raise ApiError(
+                429,
+                path,
+                f"[backoff] request suppressed for {remaining:.0f}s",
+                account=self.username,
+                retry_after=remaining,
+                is_backoff=True,
+            )
 
     def get(
         self,
@@ -144,14 +245,7 @@ class ApiClient:
         :param params: Query-string parameters.
         :returns: Parsed JSON response.
         """
-        url = f"{BASE_URL}{path}"
-        for _ in range(3):
-            self._rate_limit("GET", path)
-            response = self._session.get(url, params=params)
-            if not self._handle_429(response):
-                break
-        response.raise_for_status()
-        return response.json()
+        return self._request("GET", path, params=params)
 
     def post(
         self,
@@ -168,14 +262,7 @@ class ApiClient:
         if self.dry_run:
             print(f"  [DRY RUN] POST {path} body={json_body}")
             return {"data": {"message": "dry-run"}}
-        url = f"{BASE_URL}{path}"
-        for _ in range(3):
-            self._rate_limit("POST", path)
-            response = self._session.post(url, json=json_body)
-            if not self._handle_429(response):
-                break
-        response.raise_for_status()
-        return response.json()
+        return self._request("POST", path, json_body=json_body)
 
     def delete(self, path: str) -> dict[str, Any]:
         """
@@ -187,14 +274,7 @@ class ApiClient:
         if self.dry_run:
             print(f"  [DRY RUN] DELETE {path}")
             return {"data": {"message": "dry-run"}}
-        url = f"{BASE_URL}{path}"
-        for _ in range(3):
-            self._rate_limit("DELETE", path)
-            response = self._session.delete(url)
-            if not self._handle_429(response):
-                break
-        response.raise_for_status()
-        return response.json()
+        return self._request("DELETE", path)
 
     # ------------------------------------------------------------------
     # High-level API methods — Items
@@ -281,6 +361,46 @@ class ApiClient:
         ``GET /items/{id}/resellers`` — active resale listings, cheapest first.
         """
         return self.get(f"/items/{item_id}/resellers")
+
+    def make_offer(
+        self,
+        item_id: int,
+        offer_amount: int,
+        message: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        ``POST /items/{id}/offers`` — send a credits offer to the owner.
+
+        Offers auto-expire after 7 days if not responded to.
+        """
+        body: dict[str, Any] = {"offer_amount": offer_amount}
+        if message is not None:
+            body["message"] = message
+        return self.post(f"/items/{item_id}/offers", json_body=body)
+
+    def withdraw_offer(self, offer_id: int) -> dict[str, Any]:
+        """
+        ``DELETE /offers/{id}`` — withdraw a pending offer you made.
+        """
+        return self.delete(f"/offers/{offer_id}")
+
+    # ------------------------------------------------------------------
+    # Trades
+    # ------------------------------------------------------------------
+
+    def get_trades(self, *, page: int = 1) -> dict[str, Any]:
+        """
+        ``GET /trades`` — pending trades you sent or received.
+        """
+        return self.get("/trades", params={"page": page})
+
+    def accept_trade(self, trade_id: int) -> dict[str, Any]:
+        """
+        ``POST /trades/{id}/accept`` — accept a trade sent to you.
+
+        Items and credits move immediately. Only the receiver can accept.
+        """
+        return self.post(f"/trades/{trade_id}/accept")
 
     # ------------------------------------------------------------------
     # Currency Exchange

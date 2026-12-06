@@ -54,3 +54,9 @@ Thumbs.db
 # ----------------------
 *.swp
 *.swo
+
+# Trusted-device cookies (session credentials)
+data/web_sessions/
+
+# Local Docker bind mount (contains tokens and session credentials)
+docker-config/
