@@ -51,7 +51,9 @@ def bot(monkeypatch: pytest.MonkeyPatch):
         botmod.time, "sleep", lambda _s: None
     )  # skip role-restriction wait
     client = mock.Mock()
-    client.get_me.return_value = {"data": {"wallets": {"credits": 1000, "bits": 0}}}
+    client.get_me.return_value = {
+        "data": {"username": "Revolt", "wallets": {"credits": 1000, "bits": 0}}
+    }
     client.get_inventory.return_value = {"data": [], "meta": {"last_page": 1}}
     client.browse_items.return_value = {"data": []}
     ctx = RunnerContext(

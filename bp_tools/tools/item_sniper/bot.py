@@ -120,20 +120,56 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
                 continue
             self._login(username)
 
+    def _site_username(self, username: str) -> str:
+        """
+        The account's current name on BrickPlanet, from ``GET /me``.
+
+        Config usernames are labels for API tokens. After an account is
+        renamed on the site, the label no longer works in the login form.
+        """
+        data = self._ctx.clients[username].get_me().get("data") or {}
+        name = data.get("username") if isinstance(data, dict) else None
+        if not isinstance(name, str) or not name:
+            raise RuntimeError(f"[{username}] /me did not return a username.")
+        return name
+
+    def _new_web_session(
+        self, username: str, two_factor_code: str | None
+    ) -> tuple[WebSession, str]:
+        """Log in *username* under its current site name; return the session and name."""
+        login_name = self._site_username(username)
+        session = WebSession(
+            username=username,
+            password=self._password_for(username) or "",
+            two_factor_code=two_factor_code,
+            cookie_file=self._device_cookie_file(username),
+            pin_file=self._pin_file(username),
+            login_name=login_name,
+        )
+        return session, login_name
+
+    @staticmethod
+    def _signed_in_as(username: str, login_name: str) -> str:
+        return "" if login_name == username else f" as {login_name}"
+
     def _login(self, username: str) -> None:
         """Log in one account; on failure, schedule another try."""
         token = next(u for u in self._ctx.config.users if u.username == username)
         try:
-            self._web_sessions[username] = WebSession(
-                username=username,
-                password=token.password or "",
-                two_factor_code=token.two_factor_code,
-                cookie_file=self._device_cookie_file(username),
-                pin_file=self._pin_file(username),
-            )
+            session, login_name = self._new_web_session(username, token.two_factor_code)
         except PinRequired as exc:
             self._login_retries.pop(username, None)
             self._wait_for_pin(username, exc)
+            return
+        except ConnectionRefusedError as exc:
+            # The site rejected the credentials. Retrying the same password
+            # can't help and repeated bad logins can lock the account.
+            self._login_retries.pop(username, None)
+            self._error(
+                f"[{username}] LOGIN FAILED — {exc} Purchases stay off for this "
+                "account until the password in config.yaml is fixed and bp-tools "
+                "restarts."
+            )
             return
         except Exception as exc:
             delay = self._schedule_login_retry(username, exc)
@@ -141,8 +177,9 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
                 f"[{username}] LOGIN FAILED — {exc} Trying again in {delay:.0f}s."
             )
             return
+        self._web_sessions[username] = session
         self._login_retries.pop(username, None)
-        self._info(f"[{username}] LOGIN OK")
+        self._info(f"[{username}] LOGIN OK{self._signed_in_as(username, login_name)}")
 
     def _schedule_login_retry(self, username: str, exc: Exception) -> float:
         """Record a failed login and return how long to wait before the next try."""
@@ -173,16 +210,11 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
                 continue
             pin_file.unlink()
             del self._pending_pins[username]
-            password = self._password_for(username)
             try:
-                self._web_sessions[username] = WebSession(
-                    username=username,
-                    password=password or "",
-                    two_factor_code=pin,
-                    cookie_file=self._device_cookie_file(username),
-                    pin_file=pin_file,
-                )
-                self._info(f"[{username}] LOGIN OK (PIN accepted)")
+                session, login_name = self._new_web_session(username, pin)
+                self._web_sessions[username] = session
+                signed_in_as = self._signed_in_as(username, login_name)
+                self._info(f"[{username}] LOGIN OK{signed_in_as} (PIN accepted)")
             except PinRequired as exc:
                 self._wait_for_pin(username, exc)
             except Exception as exc:
@@ -390,9 +422,6 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
             bits = wallet.get("bits", 0)
             cr_str = f"{credits:,} credits"
             if caps.max_credits is not None:
-                cr_str += f" (limit: {caps.max_credits:,})"
-            bt_str = f"{bits:,} bits"
-            if caps.max_bits is not None:
                 cr_str += f" (limit: {caps.max_credits:,})"
             bt_str = f"{bits:,} bits"
             if caps.max_bits is not None:
