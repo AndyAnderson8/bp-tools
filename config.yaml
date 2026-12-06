@@ -13,11 +13,11 @@ tools:
     poll-interval: 2
     config:
       users:
-        - username: "Revolt"
+        - username: "YourUsername"
           # max-credits: 10000
           # max-bits: 50000
           rares-only: false
-        - username: "RevoIt"
+        - username: "AltAccount"
           # max-credits: 10000
           # max-bits: 50000
           rares-only: true
@@ -27,7 +27,7 @@ tools:
     enabled: true
     poll-interval: 60
     config:
-      username: "Revolt"
+      username: "YourUsername"
       offer-bits:
         amount: 200000
         max-rate: 40.00
@@ -39,7 +39,7 @@ tools:
     enabled: true
     poll-interval: 5
     config:
-      username: "Revolt"
+      username: "YourUsername"
       max-credits: 3
       rap-percentage: 5
       overrides:
@@ -54,5 +54,13 @@ tools:
     enabled: true
     poll-interval: 10
     config:
-      username: "Revolt"
+      username: "YourUsername"
       base-offer: 2
+
+  - uuid: b74aa307-f286-4dae-801c-43aaf6f5ab4a  # network_trades
+    enabled: true
+    poll-interval: 30
+    config:
+      usernames:
+        - "YourUsername"
+        - "AltAccount"
