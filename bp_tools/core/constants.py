@@ -5,7 +5,7 @@ Values here are baked into the compiled distribution and should not be user-conf
 """
 
 # ── Framework ────────────────────────────────────────────────────
-FRAMEWORK_VERSION = "1.1.0"
+FRAMEWORK_VERSION = "1.2.0"
 
 # ── BrickPlanet API ──────────────────────────────────────────────
 BASE_URL = "https://www.brickplanet.com/api/v1"
