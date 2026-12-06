@@ -8,9 +8,13 @@ from bp_tools.core.contracts import BotBase
 from bp_tools.core.runner import RunnerContext
 
 
-from .constants import OWNED_CACHE_SECONDS
+from .constants import (
+    LOGIN_RETRY_BASE_SECONDS,
+    LOGIN_RETRY_MAX_SECONDS,
+    OWNED_CACHE_SECONDS,
+)
 from .models import ItemSniperConfig, ShopItem, UserSniperConfig
-from .web_session import PinRequired, WebSession
+from .web_session import PinRequired, WebRateLimited, WebSession
 
 
 class ItemSniperBot(BotBase[ItemSniperConfig]):
@@ -52,6 +56,8 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         self._web_sessions: dict[str, WebSession] = {}
         # Accounts waiting for an emailed PIN: username → PIN file path
         self._pending_pins: dict[str, Path | None] = {}
+        # Accounts whose web login failed: username → (retry at, failures)
+        self._login_retries: dict[str, tuple[float, int]] = {}
         # Web purchases bypass ApiClient, so they get their own limiter per
         # account, using the API's trading-tier budget as a conservative cap.
         self._web_limiters: dict[str, RateLimiter] = {}
@@ -112,19 +118,50 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
             if token is None or not token.password:
                 self._info(f"[{username}] LOGIN SKIPPED — no password in config")
                 continue
-            try:
-                self._web_sessions[username] = WebSession(
-                    username=username,
-                    password=token.password,
-                    two_factor_code=token.two_factor_code,
-                    cookie_file=self._device_cookie_file(username),
-                    pin_file=self._pin_file(username),
-                )
-                self._info(f"[{username}] LOGIN OK")
-            except PinRequired as exc:
-                self._wait_for_pin(username, exc)
-            except Exception as exc:
-                self._warn(f"[{username}] LOGIN FAILED — {exc}")
+            self._login(username)
+
+    def _login(self, username: str) -> None:
+        """Log in one account; on failure, schedule another try."""
+        token = next(u for u in self._ctx.config.users if u.username == username)
+        try:
+            self._web_sessions[username] = WebSession(
+                username=username,
+                password=token.password or "",
+                two_factor_code=token.two_factor_code,
+                cookie_file=self._device_cookie_file(username),
+                pin_file=self._pin_file(username),
+            )
+        except PinRequired as exc:
+            self._login_retries.pop(username, None)
+            self._wait_for_pin(username, exc)
+            return
+        except Exception as exc:
+            delay = self._schedule_login_retry(username, exc)
+            self._warn(
+                f"[{username}] LOGIN FAILED — {exc} Trying again in {delay:.0f}s."
+            )
+            return
+        self._login_retries.pop(username, None)
+        self._info(f"[{username}] LOGIN OK")
+
+    def _schedule_login_retry(self, username: str, exc: Exception) -> float:
+        """Record a failed login and return how long to wait before the next try."""
+        _, failures = self._login_retries.get(username, (0.0, 0))
+        failures += 1
+        delay = min(
+            LOGIN_RETRY_BASE_SECONDS * 2 ** (failures - 1), LOGIN_RETRY_MAX_SECONDS
+        )
+        if isinstance(exc, WebRateLimited):
+            delay = max(delay, exc.retry_after)
+        self._login_retries[username] = (time.monotonic() + delay, failures)
+        return delay
+
+    def _retry_logins(self) -> None:
+        """Try again for accounts whose login failed, once their wait is over."""
+        now = time.monotonic()
+        for username, (retry_at, _) in list(self._login_retries.items()):
+            if now >= retry_at:
+                self._login(username)
 
     def _check_pins(self) -> None:
         """Use any PIN written into a waiting account's PIN file, then delete the file."""
@@ -245,6 +282,7 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
     def update(self) -> None:
         self._items_to_buy.clear()
         self._check_pins()
+        self._retry_logins()
         self._check_web_sessions()
 
         client = self._next_get_client()

@@ -39,6 +39,10 @@ class WebSessionError(RuntimeError):
 class WebRateLimited(WebSessionError):
     """The site answered 429; requests are paused until ``retry_at``."""
 
+    def __init__(self, message: str, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class PinRequired(WebSessionError):
     """The site emailed a PIN and none was available; see ``pin_file``."""
@@ -136,7 +140,8 @@ class WebSession:
             self._retry_at = max(self._retry_at, time.time() + retry_after)
             raise WebRateLimited(
                 f"[{self.username}] Rate limited by site (429), "
-                f"pausing {retry_after:.0f}s."
+                f"pausing {retry_after:.0f}s.",
+                retry_after=retry_after,
             )
         response.raise_for_status()
         return response
