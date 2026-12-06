@@ -38,7 +38,7 @@ class FakeApi:
         self.inventory_calls = 0
 
     def get_me(self) -> dict[str, Any]:
-        return {"data": {"wallets": {"credits": 1000, "bits": 0}}}
+        return {"data": {"username": "Revolt", "wallets": {"credits": 1000, "bits": 0}}}
 
     def browse_items(self, **_: Any) -> dict[str, Any]:
         return self.payload
@@ -59,6 +59,7 @@ class FakeWeb:
         two_factor_code: str | None = None,
         cookie_file: object = None,
         pin_file: object = None,
+        login_name: str | None = None,
     ):
         self.username = username
 

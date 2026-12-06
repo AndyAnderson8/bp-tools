@@ -73,8 +73,15 @@ class WebSession:
         two_factor_code: str | None = None,
         cookie_file: Path | None = None,
         pin_file: Path | None = None,
+        login_name: str | None = None,
     ) -> None:
+        """
+        :param username: Config label, used in logs.
+        :param login_name: Name typed into the login form. Defaults to
+            *username*; differs when the account was renamed on the site.
+        """
         self.username = username
+        self._login_name = login_name or username
         self._password = password
         self._two_factor_code = two_factor_code
         self._cookie_file = cookie_file
@@ -173,7 +180,7 @@ class WebSession:
             f"{_WEB_BASE}/login",
             data={
                 "_token": self._token,
-                "username": self.username,
+                "username": self._login_name,
                 "password": self._password,
             },
             allow_redirects=True,

@@ -9,6 +9,8 @@ Auto-buy new and restocked items from the BrickPlanet shop.
 - Buys instantly using the cheapest currency (credits or bits)
 - Supports multiple accounts with per-user spending caps
 - Round-robins GET requests across all configured accounts
+- Buys through the website, so each account needs its `password` in `api_tokens`. It signs in with the account's current BrickPlanet name, so a config username that's just a label (e.g., after a rename) still works
+- If a login fails because of a rate limit or a network error, it tries again after 2 minutes, then waits longer each time up to 15 minutes. A rejected password isn't retried; fix it in `config.yaml` and restart
 
 ## Config
 
