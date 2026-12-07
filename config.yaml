@@ -7,6 +7,15 @@ api_tokens:
     token: "your_alt_api_token_here"
     # password: "your_alt_password_here"
 
+# Optional: send every request through these proxies in turn (see README).
+# proxies:
+#   type: http
+#   username: "proxy_login"
+#   password: "proxy_password"
+#   servers:
+#     - "1.2.3.4:10150"
+#     - "1.2.3.4:10149"
+
 tools:
   - uuid: 2a0b9214-7f29-41f2-b913-067ff45fc778  # item_sniper
     enabled: true

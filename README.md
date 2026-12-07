@@ -90,6 +90,32 @@ dev-mode: false                     # true = skip the sniper's role-restriction 
 | rare_offerer | `a3c2e7f1-5b8d-4f9a-b6e2-d9f1a4c8e3b7` |
 | network_trades | `b74aa307-f286-4dae-801c-43aaf6f5ab4a` |
 
+### Proxies
+
+To keep your own IP out of it, list proxies under `proxies`. Every request, both API calls and the sniper's website purchases, then goes through the next proxy in turn. Nothing is sent directly from your IP:
+
+```yaml
+proxies:
+  enabled: true              # optional; false turns proxies off without deleting them
+  type: http                 # http (default), https, socks5 or socks5h
+  username: "proxy_login"    # used for every server below that has no login of its own
+  password: "proxy_password"
+  servers:
+    - "1.2.3.4:10150"
+    - "1.2.3.4:10149:other_login:other_password"
+    - "socks5://login:password@5.6.7.8:1080"
+```
+
+At startup each proxy is checked once. A proxy that doesn't work is skipped. If none of them work, bp-tools doesn't start, rather than falling back to your own IP. While running, a proxy that can't be reached is skipped for a minute and the request goes to the next one. A request that reached a proxy but then failed isn't resent, so a purchase is never sent twice.
+
+To test the proxies without starting the bots (this works even with `enabled: false`):
+
+```bash
+python -m bp_tools --config config.yaml --check-proxies
+```
+
+Proxy passwords never appear in the log.
+
 ### Running
 
 ```bash
@@ -104,6 +130,7 @@ python -m bp_tools --config config.yaml
 | `--sleep N` | Seconds between polling cycles (default: `0.1`) |
 | `--dry-run` | Print mutating requests instead of sending them |
 | `--list` | List enabled tools and exit |
+| `--check-proxies` | Test every proxy in the config and exit |
 | `--tui` | Full-screen terminal UI: toggle bots with `space`, quit with `q` (needs `pip install .[tui]`) |
 
 ### Docker / Unraid
