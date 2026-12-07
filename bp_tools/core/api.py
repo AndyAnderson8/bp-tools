@@ -9,6 +9,7 @@ from typing import Any, Optional
 from requests import Response, Session
 
 from bp_tools.core.constants import BASE_URL, RATE_LIMITS
+from bp_tools.core.proxies import ProxyPool, configure_session, send
 from bp_tools.core.utils import log_event, log_print as print
 from bp_tools.core.utils import sleep_with_status
 
@@ -88,14 +89,18 @@ class ApiClient:
         dry_run: bool = False,
         username: str | None = None,
         account_rate_limit_state: _AccountRateLimitState | None = None,
+        proxy_pool: ProxyPool | None = None,
     ) -> None:
         """
         :param token: BrickPlanet API token (Bearer).
         :param rate_limits: Parsed rate-limits dict (from ``load_rate_limits``).
         :param dry_run: If True, mutating requests (POST/DELETE) are printed instead of sent.
         :param username: Account name for useful rate-limit diagnostics.
+        :param proxy_pool: If set, every request goes through the next proxy.
         """
         self._session = Session()
+        self._proxy_pool = proxy_pool
+        configure_session(self._session, proxy_pool)
         self._session.headers.update(
             {
                 "Authorization": f"Bearer {token}",
@@ -168,7 +173,14 @@ class ApiClient:
         self._raise_if_paused(path)
         url = f"{BASE_URL}{path}"
         self._rate_limit(method, path)
-        response = self._session.request(method, url, params=params, json=json_body)
+        response = send(
+            self._session,
+            self._proxy_pool,
+            method,
+            url,
+            params=params,
+            json=json_body,
+        )
         if response.status_code == 429:
             cooldown = self._pause(response)
             headers = response.headers

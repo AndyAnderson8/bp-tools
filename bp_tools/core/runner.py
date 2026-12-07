@@ -13,6 +13,7 @@ from bp_tools.core.constants import (
     RATE_LIMITS,
 )
 from bp_tools.core.contracts import BotBase, normalize_usernames
+from bp_tools.core.proxies import NoWorkingProxies, ProxyPool, working_pool
 from bp_tools.core.utils import log_event, log_print as print
 from bp_tools.core.utils import start_live, stop_live
 from bp_tools.core.wallet import WalletRegistry
@@ -26,12 +27,14 @@ class RunnerContext:
     :param config: Loaded app config.
     :param clients: API clients keyed by username.
     :param config_dir: Directory containing config.yaml (for DB path).
+    :param proxy_pool: Proxies every request goes through (None = direct).
     :ivar wallets: Wallet balances shared by all bots (built from *clients*).
     """
 
     config: AppConfig
     clients: dict[str, ApiClient]
     config_dir: Path | None = None
+    proxy_pool: ProxyPool | None = None
     wallets: WalletRegistry = field(init=False)
 
     def __post_init__(self) -> None:
@@ -144,6 +147,7 @@ def create_api_clients(
     usernames: set[str],
     rate_limits: dict[str, Any] | None = None,
     dry_run: bool = False,
+    proxy_pool: ProxyPool | None = None,
 ) -> dict[str, ApiClient]:
     """
     Create API clients for requested users.
@@ -177,6 +181,7 @@ def create_api_clients(
             rate_limits=rate_limits,
             dry_run=dry_run,
             username=username,
+            proxy_pool=proxy_pool,
         )
         existing = token_to_limiters.get(user_token.token)
         if existing is not None:
@@ -362,15 +367,29 @@ def _build_context(
     """Create API clients, build RunnerContext."""
     all_usernames = {u.username for u in cfg.users}
 
+    proxy_pool = None
+    if cfg.proxies:
+        log_event(f"Checking {len(cfg.proxies)} proxies...")
+        proxy_pool = working_pool(ProxyPool(cfg.proxies), log_event)
+        log_event(
+            f"Sending every request through {len(proxy_pool)} proxies in turn; "
+            "nothing is sent from your own IP."
+        )
+
     log_event(f"{len(all_usernames)} tokens found; initializing user clients...")
     clients = create_api_clients(
-        cfg, all_usernames, rate_limits=RATE_LIMITS, dry_run=dry_run
+        cfg,
+        all_usernames,
+        rate_limits=RATE_LIMITS,
+        dry_run=dry_run,
+        proxy_pool=proxy_pool,
     )
 
     return RunnerContext(
         config=cfg,
         clients=clients,
         config_dir=config_path.parent,
+        proxy_pool=proxy_pool,
     )
 
 
@@ -458,7 +477,11 @@ def start(
 
     _print_banner(FRAMEWORK_VERSION)
 
-    bots = build_bots(config_path, tools_package, dry_run, only_tools)
+    try:
+        bots = build_bots(config_path, tools_package, dry_run, only_tools)
+    except NoWorkingProxies as exc:
+        log_event(str(exc), level="ERROR")
+        return 1
     if not bots:
         return 0
 

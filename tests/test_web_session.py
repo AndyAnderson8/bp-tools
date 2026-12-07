@@ -182,6 +182,7 @@ def _bare_session() -> ws.WebSession:
     session._created_at = time.time()
     session._retry_at = 0.0
     session._failures = 0
+    session._proxy_pool = None
     return session
 
 
