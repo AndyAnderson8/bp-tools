@@ -2,7 +2,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from bp_tools.core.config import load_config
+from bp_tools.core.config import load_config, read_proxies
+from bp_tools.core.proxies import ProxyPool
 from bp_tools.core.runner import discover_tools, start as start_runner
 from bp_tools.core.utils import log_event
 
@@ -46,11 +47,39 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Only run these tools (by name). Omit to run all enabled tools.",
     )
     parser.add_argument(
+        "--check-proxies",
+        action="store_true",
+        help="Test every proxy in config (even if switched off) and exit.",
+    )
+    parser.add_argument(
         "--tui",
         action="store_true",
         help="Run the full-screen terminal UI (needs the 'tui' extra: textual).",
     )
     return parser.parse_args(argv)
+
+
+def _check_proxies(config_path: Path) -> int:
+    """Try each configured proxy once. Exit code 0 only if all of them work."""
+    try:
+        proxies, enabled = read_proxies(config_path)
+    except Exception as exc:
+        log_event(f"Failed to load config: {exc}", level="ERROR")
+        return 2
+    if not proxies:
+        log_event("No proxies in config.")
+        return 0
+    state = "on" if enabled else "off (proxies.enabled is false)"
+    log_event(f"Checking {len(proxies)} proxies; proxy use is {state}.")
+    results = ProxyPool(proxies).check()
+    for proxy, error in results:
+        if error is None:
+            log_event(f"  OK    {proxy.label}")
+        else:
+            log_event(f"  FAIL  {proxy.label}: {error}", level="WARN")
+    working = sum(error is None for _, error in results)
+    log_event(f"{working} of {len(results)} proxies work.")
+    return 0 if working == len(results) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.sleep <= 0:
         log_event("--sleep must be > 0", level="WARN")
         return 2
+
+    if args.check_proxies:
+        return _check_proxies(args.config)
 
     if args.tui:
         try:

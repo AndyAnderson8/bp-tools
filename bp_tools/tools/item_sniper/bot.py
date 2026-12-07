@@ -145,6 +145,7 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
             cookie_file=self._device_cookie_file(username),
             pin_file=self._pin_file(username),
             login_name=login_name,
+            proxy_pool=self._ctx.proxy_pool,
         )
         return session, login_name
 

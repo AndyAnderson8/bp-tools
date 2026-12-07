@@ -5,6 +5,7 @@ from typing import Any
 import yaml
 
 from bp_tools.core.config_utils import parse_config
+from bp_tools.core.proxies import PROXY_SCHEMES, Proxy, parse_proxy
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,8 @@ class AppConfig:
     # Optional allowlist for round-robin read requests. Omitted means all
     # configured accounts, preserving the historical behavior.
     read_usernames: list[str] | None = None
+    # Outbound proxies, used in turn for every request. Empty = direct.
+    proxies: tuple[Proxy, ...] = ()
 
 
 def _records(data: dict[str, Any], key: str, cls: type) -> list[Any]:
@@ -63,6 +66,98 @@ def _records(data: dict[str, Any], key: str, cls: type) -> list[Any]:
             entry["two-factor-code"] = entry.pop("2fa-pin")
         records.append(parse_config(cls, entry, _path=f"{key}[{index}]."))
     return records
+
+
+_PROXY_KEYS = {"enabled", "type", "username", "password", "servers"}
+
+
+def _str_or_none(raw: dict[str, Any], key: str) -> str | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        raise TypeError(f"proxies.{key} must be a string")
+    return str(value)
+
+
+def _proxy_settings(raw: dict[str, Any]) -> tuple[bool, str, list[Any]]:
+    unknown = sorted(set(raw) - _PROXY_KEYS)
+    if unknown:
+        raise TypeError(f"proxies has unknown keys: {unknown}")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise TypeError("proxies.enabled must be true or false")
+    scheme = str(raw.get("type", "http")).lower()
+    if scheme not in PROXY_SCHEMES:
+        raise ValueError(f"proxies.type must be one of {', '.join(PROXY_SCHEMES)}")
+    servers = raw.get("servers") or []
+    if not isinstance(servers, list):
+        raise TypeError("proxies.servers must be a list")
+    return enabled, scheme, servers
+
+
+def _server_entry(entry: Any, index: int) -> str:
+    # Unquoted "1.2.3.4:8000:" (as providers often list them) is read by
+    # YAML as a one-key mapping {"1.2.3.4:8000": None}.
+    if isinstance(entry, dict) and len(entry) == 1:
+        key, value = next(iter(entry.items()))
+        if value is None and isinstance(key, str):
+            entry = key
+    if not isinstance(entry, str):
+        raise TypeError(f"proxies.servers[{index}] must be a string")
+    return entry
+
+
+def _parse_proxies(raw: Any, *, include_disabled: bool = False) -> tuple[Proxy, ...]:
+    """
+    Parse ``proxies``: a list of entries, or a mapping with shared settings::
+
+        proxies:
+          enabled: true          # optional, default true
+          type: http             # http (default), https, socks5 or socks5h
+          username: "login"      # used by entries without their own
+          password: "secret"
+          servers:
+            - "1.2.3.4:8000"
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, list):
+        raw = {"servers": raw}
+    if not isinstance(raw, dict):
+        raise TypeError("proxies must be a list or a mapping")
+    enabled, scheme, servers = _proxy_settings(raw)
+    username = _str_or_none(raw, "username")
+    password = _str_or_none(raw, "password")
+    proxies: list[Proxy] = []
+    for index, entry in enumerate(servers):
+        try:
+            proxy = parse_proxy(
+                _server_entry(entry, index),
+                username=username,
+                password=password,
+                scheme=scheme,
+            )
+        except ValueError as exc:
+            raise ValueError(f"proxies.servers[{index}]: {exc}") from None
+        if any(p.label == proxy.label for p in proxies):
+            raise ValueError(f"proxies.servers has {proxy.label} twice")
+        proxies.append(proxy)
+    if enabled and not proxies:
+        raise ValueError("proxies is enabled but lists no servers")
+    return tuple(proxies) if enabled or include_disabled else ()
+
+
+def read_proxies(path: Path) -> tuple[tuple[Proxy, ...], bool]:
+    """
+    Every proxy listed in ``config.yaml``, even if switched off.
+
+    :returns: ``(proxies, enabled)``.
+    """
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = data.get("proxies") if isinstance(data, dict) else None
+    enabled = not (isinstance(raw, dict) and raw.get("enabled") is False)
+    return _parse_proxies(raw, include_disabled=True), enabled
 
 
 def load_config(path: Path) -> AppConfig:
@@ -105,4 +200,5 @@ def load_config(path: Path) -> AppConfig:
         tools=tools,
         dev_mode=dev_mode,
         read_usernames=read_usernames,
+        proxies=_parse_proxies(data.get("proxies")),
     )

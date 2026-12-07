@@ -14,6 +14,8 @@ from typing import Any
 
 from requests import Response, Session
 
+from bp_tools.core.proxies import ProxyPool, configure_session, send
+
 from bp_tools.core.utils import log_event
 
 # BrickPlanet web base (not the API base)
@@ -74,6 +76,7 @@ class WebSession:
         cookie_file: Path | None = None,
         pin_file: Path | None = None,
         login_name: str | None = None,
+        proxy_pool: ProxyPool | None = None,
     ) -> None:
         """
         :param username: Config label, used in logs.
@@ -82,11 +85,13 @@ class WebSession:
         """
         self.username = username
         self._login_name = login_name or username
+        self._proxy_pool = proxy_pool
         self._password = password
         self._two_factor_code = two_factor_code
         self._cookie_file = cookie_file
         self._pin_file = pin_file
         self._session: Session = Session()
+        configure_session(self._session, proxy_pool)
         self._token: str = ""
         self._created_at: float = 0.0
         self._retry_at: float = 0.0
@@ -138,7 +143,7 @@ class WebSession:
         On 429 the session is paused until ``Retry-After`` has elapsed and
         :class:`WebRateLimited` is raised.
         """
-        response = self._session.request(method, url, **kwargs)
+        response = send(self._session, self._proxy_pool, method, url, **kwargs)
         if response.status_code == 429:
             try:
                 retry_after = float(response.headers.get("Retry-After", ""))
@@ -162,6 +167,7 @@ class WebSession:
         """
         self._session.close()
         self._session = Session()
+        configure_session(self._session, self._proxy_pool)
         self._token = ""
         self._load_device_cookie()
 

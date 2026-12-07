@@ -60,6 +60,7 @@ class FakeWeb:
         cookie_file: object = None,
         pin_file: object = None,
         login_name: str | None = None,
+        proxy_pool: object = None,
     ):
         self.username = username
 
