@@ -10,7 +10,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from requests import Response, Session
 
@@ -90,6 +90,7 @@ class WebSession:
         self._two_factor_code = two_factor_code
         self._cookie_file = cookie_file
         self._pin_file = pin_file
+        self._loaded_device_cookie: str | None = None
         self._session: Session = Session()
         configure_session(self._session, proxy_pool)
         self._token: str = ""
@@ -104,6 +105,7 @@ class WebSession:
     # ------------------------------------------------------------------
 
     def _load_device_cookie(self) -> None:
+        self._loaded_device_cookie = None
         if self._cookie_file is None or not self._cookie_file.exists():
             return
         try:
@@ -114,13 +116,24 @@ class WebSession:
             return
         if isinstance(value, str) and value:
             self._session.cookies.set(_DEVICE_COOKIE, value, domain=_COOKIE_DOMAIN)
+            self._loaded_device_cookie = value
+
+    def _drop_device_cookie(self) -> None:
+        """Forget the loaded cookie; a 2FA prompt means the site no longer trusts it."""
+        cookies = self._session.cookies
+        for cookie in [c for c in cookies if c.name == _DEVICE_COOKIE]:
+            cookies.clear(cookie.domain, cookie.path, cookie.name)
 
     def _save_device_cookie(self) -> None:
         if self._cookie_file is None:
             return
-        value = self._session.cookies.get(_DEVICE_COOKIE)
-        if not value:
+        # The site may set its cookie on another domain than the loaded one, which
+        # leaves both in the jar. cookies.get() raises on duplicates.
+        values = [c.value for c in self._session.cookies if c.name == _DEVICE_COOKIE]
+        renewed = [v for v in values if v and v != self._loaded_device_cookie]
+        if not renewed:
             return
+        value = renewed[-1]
         self._cookie_file.parent.mkdir(parents=True, exist_ok=True)
         self._cookie_file.write_text(
             json.dumps({_DEVICE_COOKIE: value}), encoding="utf-8"
@@ -202,6 +215,10 @@ class WebSession:
 
         # Verify login succeeded - the page title should be "Home | BrickPlanet"
         if "Home | BrickPlanet" not in response.text:
+            if used_2fa and self._pin_file is not None:
+                # PINs are single-use, so retrying this one can never work.
+                self._two_factor_code = None
+                self._request_pin("2FA PIN was rejected (wrong, expired or used).")
             if used_2fa:
                 raise WebSessionError(
                     f"[{self.username}] 2FA PIN was rejected. It may be wrong, "
@@ -217,6 +234,16 @@ class WebSession:
         self._failures = 0
         self._retry_at = 0.0
 
+    def _request_pin(self, reason: str) -> NoReturn:
+        """Create an empty PIN file so the user knows where to put the code."""
+        assert self._pin_file is not None
+        self._pin_file.parent.mkdir(parents=True, exist_ok=True)
+        self._pin_file.touch(exist_ok=True)
+        raise PinRequired(
+            f"[{self.username}] {reason} Write the newest emailed PIN into "
+            f"{self._pin_file}"
+        )
+
     def _submit_email_2fa(self, page: Response) -> Response:
         """
         Submit the emailed 6-digit code on the 2FA page.
@@ -226,19 +253,14 @@ class WebSession:
         message instead of a generic "check password" error.
         """
         if not self._two_factor_code and self._pin_file is not None:
-            # Create an empty PIN file so the user knows where to put the code.
-            self._pin_file.parent.mkdir(parents=True, exist_ok=True)
-            self._pin_file.touch(exist_ok=True)
-            raise PinRequired(
-                f"[{self.username}] Account requires email 2FA. Write the emailed "
-                f"PIN into {self._pin_file}"
-            )
+            self._request_pin("Account requires email 2FA.")
         if not self._two_factor_code:
             raise WebSessionError(
                 f"[{self.username}] Account requires email 2FA. Add a "
                 "'2fa-pin' to its api_tokens entry, or disable 2FA "
                 "on the account."
             )
+        self._drop_device_cookie()
         self._extract_token(page)
         action = re.search(r'<form[^>]*action="([^"]*email-2fa[^"]*)"', page.text)
         url = action.group(1) if action else f"{_WEB_BASE}/account/email-2fa/verify"
