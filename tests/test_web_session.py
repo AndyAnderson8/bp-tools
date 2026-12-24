@@ -239,3 +239,75 @@ def test_no_cookie_file_is_written_when_site_sets_none(
     ws.WebSession("Revolt", "pw", cookie_file=store)
 
     assert not store.exists()
+
+
+def _site_with_expired_device(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[list[str]]:
+    """A site that ignores the saved cookie, asks for a PIN and trusts the device anew."""
+    store.write_text(json.dumps({"bp_2fa_device": "expired"}), encoding="utf-8")
+    sent_with_pin: list[list[str]] = []
+
+    def fake_send(self: ws.WebSession, method: str, url: str, **kw: Any) -> Any:
+        if url.endswith("/email-2fa/verify"):
+            sent_with_pin.append(
+                [c.value for c in self._session.cookies if c.name == "bp_2fa_device"]
+            )
+            if kw["data"]["code"] != "222222":
+                return TWOFA_PAGE
+            # The site scopes its cookie to the whole domain, not just www.
+            self._session.cookies.set("bp_2fa_device", "new", domain=".brickplanet.com")
+            return HOME
+        return LOGIN_PAGE if method == "GET" else TWOFA_PAGE
+
+    monkeypatch.setattr(ws.WebSession, "_send", fake_send)
+    return sent_with_pin
+
+
+def test_expired_device_cookie_is_replaced_after_2fa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "web.json"
+    sent_with_pin = _site_with_expired_device(store, monkeypatch)
+
+    ws.WebSession("Revolt", "pw", two_factor_code="222222", cookie_file=store)
+
+    assert sent_with_pin == [[]]
+    assert json.loads(store.read_text(encoding="utf-8")) == {"bp_2fa_device": "new"}
+
+
+def test_device_cookie_renewed_without_2fa_replaces_the_saved_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "web.json"
+    store.write_text(json.dumps({"bp_2fa_device": "old"}), encoding="utf-8")
+
+    def fake_send(self: ws.WebSession, method: str, url: str, **_kw: Any) -> Any:
+        if method == "GET":
+            return LOGIN_PAGE
+        self._session.cookies.set("bp_2fa_device", "new", domain=".brickplanet.com")
+        return HOME
+
+    monkeypatch.setattr(ws.WebSession, "_send", fake_send)
+
+    ws.WebSession("Revolt", "pw", cookie_file=store)
+
+    assert json.loads(store.read_text(encoding="utf-8")) == {"bp_2fa_device": "new"}
+
+
+def test_rejected_pin_asks_for_a_new_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _site_with_expired_device(tmp_path / "web.json", monkeypatch)
+    pin_file = tmp_path / "2fa" / "Revolt.pin"
+
+    with pytest.raises(ws.PinRequired, match="rejected"):
+        ws.WebSession(
+            "Revolt",
+            "pw",
+            two_factor_code="111111",
+            cookie_file=tmp_path / "web.json",
+            pin_file=pin_file,
+        )
+
+    assert pin_file.read_text(encoding="utf-8") == ""
