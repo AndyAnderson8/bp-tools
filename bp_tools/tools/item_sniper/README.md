@@ -7,6 +7,8 @@ Auto-buy new and restocked items from the BrickPlanet shop.
 - Polls the item catalog every 2 seconds
 - Detects brand-new items and restocks of sold-out rares
 - Buys instantly using the cheapest currency (credits or bits)
+- Claims free items, after checking they're still free
+- Tries a skipped item again if its price changes
 - Supports multiple accounts with per-user spending caps
 - Round-robins GET requests across all configured accounts
 - Buys through the website, so each account needs its `password` in `api_tokens`. It signs in with the account's current BrickPlanet name, so a config username that's just a label (e.g., after a rename) still works
