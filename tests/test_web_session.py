@@ -311,3 +311,28 @@ def test_rejected_pin_asks_for_a_new_one(
         )
 
     assert pin_file.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    [
+        ('<input type="hidden" name="currency" value="0">', "0"),
+        ('<input value="2" type="hidden" name="currency">', "2"),
+        ("", 1),
+    ],
+)
+def test_free_item_uses_the_currency_from_its_own_buy_form(
+    form: str, expected: str | int
+) -> None:
+    session = _bare_session()
+    page = (
+        '<input name="_token" value="t">'
+        '<form action="/other"><input name="currency" value="9"></form>'
+        f'<form method="POST" action="{ws._WEB_BASE}/shop/1/buy-item">{form}</form>'
+    )
+    session._send = mock.Mock(  # type: ignore[method-assign]
+        side_effect=[FakeResponse(text=page), FakeResponse(text="Successfully bought")]
+    )
+
+    assert session.buy_item(1, currency="free")["success"] is True
+    assert session._send.call_args.kwargs["data"]["currency"] == expected

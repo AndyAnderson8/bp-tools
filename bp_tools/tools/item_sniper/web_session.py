@@ -308,6 +308,23 @@ class WebSession:
     # Public API
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _form_currency(page: str) -> str | None:
+        """The currency value in the item page's own buy form, if it has one."""
+        form = re.search(
+            r'<form[^>]*action="[^"]*/buy-item"[^>]*>(.*?)</form>',
+            page,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if form is None:
+            return None
+        for tag in re.findall(r"<(?:input|button)[^>]*>", form.group(1), re.IGNORECASE):
+            if re.search(r'name=["\']currency["\']', tag):
+                value = re.search(r'value=["\'](\d+)["\']', tag)
+                if value:
+                    return value.group(1)
+        return None
+
     def buy_item(
         self,
         item_id: int,
@@ -320,7 +337,7 @@ class WebSession:
         currency parameter, mimicking a browser form submission.
 
         :param item_id: The shop item ID to purchase.
-        :param currency: ``"credits"`` or ``"bits"``.
+        :param currency: ``"credits"``, ``"bits"`` or ``"free"``.
         :returns: Dict with ``success`` bool and ``message`` str.
         :raises WebSessionError: If the session is stale and cannot be renewed yet.
         :raises WebRateLimited: If the site returned 429.
@@ -336,12 +353,14 @@ class WebSession:
                     f"[{self.username}] Session expired and re-login is pending."
                 )
 
-        # Map currency name to the numeric type the form expects
-        currency_type = 1 if currency == "credits" else 2
-
         # Refresh the CSRF token by visiting the item page first
         item_page = self._send("GET", f"{_WEB_BASE}/shop/{item_id}")
         self._extract_token(item_page)
+
+        # Map currency name to the numeric type the form expects
+        currency_type: int | str = 2 if currency == "bits" else 1
+        if currency == "free":
+            currency_type = self._form_currency(item_page.text) or currency_type
 
         response = self._send(
             "POST",

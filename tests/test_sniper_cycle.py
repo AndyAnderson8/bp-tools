@@ -34,18 +34,21 @@ def _raw(item_id: int, **fields: Any) -> dict[str, Any]:
 
 class RecordingWeb:
     bought: list[int] = []
+    currencies: list[str] = []
 
     def __init__(self, *_a: Any, **_k: Any) -> None:
         pass
 
     def buy_item(self, item_id: int, currency: str = "credits") -> dict[str, Any]:
         RecordingWeb.bought.append(item_id)
+        RecordingWeb.currencies.append(currency)
         return {"success": True, "message": "ok"}
 
 
 @pytest.fixture()
 def bot(monkeypatch: pytest.MonkeyPatch):
     RecordingWeb.bought = []
+    RecordingWeb.currencies = []
     monkeypatch.setattr(botmod, "WebSession", RecordingWeb)
     monkeypatch.setattr(
         botmod.time, "sleep", lambda _s: None
@@ -124,3 +127,73 @@ def test_execute_with_nothing_queued_does_nothing(bot) -> None:
     b.execute()
 
     assert RecordingWeb.bought == []
+
+
+def _cycle(b: botmod.ItemSniperBot, client: mock.Mock, item: dict[str, Any]) -> None:
+    """One poll and buy pass with *item* listed, and shown the same on its own page."""
+    client.browse_items.return_value = {"data": [item]}
+    client.get_item.return_value = {"data": item}
+    b.update()
+    b.execute()
+
+
+def test_free_item_is_claimed(bot) -> None:
+    b, client, _ = bot
+
+    _cycle(b, client, _raw(20, credits=0, bits=0, rare=False, stock=None))
+
+    assert RecordingWeb.bought == [20]
+    assert RecordingWeb.currencies == ["free"]
+
+
+def test_free_item_that_gained_a_price_over_the_cap_is_not_bought(bot) -> None:
+    b, client, logs = bot
+    client.browse_items.return_value = {
+        "data": [_raw(21, credits=0, bits=0, rare=False)]
+    }
+    client.get_item.return_value = {"data": _raw(21, credits=99_999, rare=False)}
+
+    b.update()
+    b.execute()
+
+    assert RecordingWeb.bought == []
+    assert any("Can't afford" in line for line in logs)
+
+
+def test_free_item_that_gained_an_affordable_price_is_bought_at_it(bot) -> None:
+    b, client, _ = bot
+    client.browse_items.return_value = {
+        "data": [_raw(22, credits=0, bits=0, rare=False)]
+    }
+    client.get_item.return_value = {"data": _raw(22, credits=450, rare=False)}
+
+    b.update()
+    b.execute()
+
+    assert RecordingWeb.currencies == ["credits"]
+
+
+def test_free_item_is_skipped_if_its_price_cannot_be_confirmed(bot) -> None:
+    b, client, _ = bot
+    client.browse_items.return_value = {
+        "data": [_raw(23, credits=0, bits=0, rare=False)]
+    }
+    client.get_item.side_effect = RuntimeError("offline")
+
+    b.update()
+    b.execute()
+
+    assert RecordingWeb.bought == []
+
+
+def test_skipped_item_is_tried_again_only_when_its_price_changes(bot) -> None:
+    b, client, _ = bot
+
+    _cycle(b, client, _raw(24, credits=5000, rare=False))
+    _cycle(b, client, _raw(24, credits=5000, rare=False))
+    assert RecordingWeb.bought == []
+    assert b._items_to_buy == []
+
+    _cycle(b, client, _raw(24, credits=450, rare=False))
+    _cycle(b, client, _raw(24, credits=400, rare=False))
+    assert RecordingWeb.bought == [24]

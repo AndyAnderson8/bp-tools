@@ -137,6 +137,11 @@ class ShopItem:
         except KeyError as exc:
             raise KeyError(f"Missing expected key in item payload: {exc}") from exc
 
+    @property
+    def free(self) -> bool:
+        """True when the item has no price in either currency."""
+        return self.credits <= 0 and self.bits <= 0
+
     def best_currency(self, ratio: int) -> tuple[str, int]:
         """
         Pick the cheapest currency.

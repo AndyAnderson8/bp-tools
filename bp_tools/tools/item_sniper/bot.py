@@ -48,6 +48,8 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         self._stock_tracker: dict[int, int] = {}
         # item_id → last known on_sale flag
         self._on_sale_tracker: dict[int, bool] = {}
+        # item_id → (credits, bits) it was skipped at for being unaffordable
+        self._skipped_prices: dict[int, tuple[int, int]] = {}
         self._items_to_buy: list[ShopItem] = []
         self._loop_iterations: int = 0
         self._newest_rare: str = ""
@@ -286,7 +288,19 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
                 self._info(f"Newly on sale (bits item) — {item}")
                 should_buy = True
 
+        skipped_at = self._skipped_prices.get(item.item_id)
+        if (
+            not should_buy
+            and skipped_at is not None
+            and skipped_at != (item.credits, item.bits)
+            and item.on_sale
+            and (item.remaining_stock > 0 or not item.rare)
+        ):
+            self._info(f"Price changed — {item}")
+            should_buy = True
+
         if should_buy:
+            self._skipped_prices.pop(item.item_id, None)
             self._items_to_buy.append(item)
 
         self._stock_tracker[item.item_id] = item.remaining_stock
@@ -370,7 +384,12 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         1. Per-user caps (``max-credits``, ``max-bits``).
         2. Actual wallet balance.
         3. Ratio-based cheapness when both are viable.
+
+        Free items return ``("free", 0)``.
         """
+        if item.free:
+            return ("free", 0)
+
         ratio = self.config.credit_to_bits_ratio
 
         credits_viable = item.credits > 0
@@ -468,6 +487,26 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         self._owned_refreshed[username] = now
         return owned
 
+    def _skip_unaffordable(self, username: str, item: ShopItem) -> None:
+        """Skip *item* for now; a price change makes it worth another look."""
+        self._info(f"[{username}] Can't afford / exceeds caps — skipping.")
+        self._skipped_prices[item.item_id] = (item.credits, item.bits)
+
+    def _current_item(self, username: str, item: ShopItem) -> ShopItem | None:
+        """Re-read *item*; None if that fails or it is no longer on sale."""
+        try:
+            payload = self._next_get_client().get_item(item.item_id)
+            current = ShopItem.from_api(payload["data"])
+        except Exception as exc:
+            self._warn(
+                f"[{username}] Couldn't confirm {item.name} is still free — {exc}"
+            )
+            return None
+        if not current.on_sale:
+            self._info(f"[{username}] {item.name} is no longer on sale — skipping.")
+            return None
+        return current
+
     def _buy_for_user(self, item: ShopItem, user_cfg: UserSniperConfig) -> None:
         """Attempt to buy an item for a single user (web purchases only)."""
         if user_cfg.rares_only and not item.rare:
@@ -497,7 +536,7 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
             wallet = self._refresh_user_wallet(username)
             pick = self._pick_currency(item, user_cfg, wallet)
             if pick is None:
-                self._info(f"[{username}] Can't afford / exceeds caps — skipping.")
+                self._skip_unaffordable(username, item)
                 return
 
         currency, price = pick
@@ -506,6 +545,19 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         if delay > 0:
             self._info(f"[{username}] Waiting {delay:.0f}s (role restricted)...")
             time.sleep(delay)
+
+        if currency == "free":
+            # Items are sometimes listed free for a moment before their price is
+            # set, and the buy form doesn't say what it will charge.
+            current = self._current_item(username, item)
+            if current is None:
+                return
+            pick = self._pick_currency(current, user_cfg, wallet)
+            if pick is None:
+                self._skip_unaffordable(username, current)
+                return
+            item = current
+            currency, price = pick
 
         self._log(f"[{username}] Buying with {currency} ({price:,})")
         self._buy_via_web(username, item, web_session, currency)
