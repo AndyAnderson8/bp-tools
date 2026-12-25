@@ -6,6 +6,7 @@ from unittest import mock
 import pytest
 
 from bp_tools.core.config import AppConfig, UserToken
+from bp_tools.core import web_login
 from bp_tools.core.runner import RunnerContext
 from bp_tools.tools.item_sniper import bot as botmod
 from bp_tools.tools.item_sniper.models import ItemSniperConfig, ShopItem
@@ -33,7 +34,7 @@ def _payload(item_id: int, **fields: Any) -> dict[str, Any]:
 
 @pytest.fixture()
 def bot(monkeypatch: pytest.MonkeyPatch) -> botmod.ItemSniperBot:
-    monkeypatch.setattr(botmod, "WebSession", mock.Mock())
+    monkeypatch.setattr(web_login, "WebSession", mock.Mock())
     ctx = RunnerContext(
         config=AppConfig(users=[UserToken("Revolt", "t")], tools={}),
         clients={"Revolt": mock.Mock()},

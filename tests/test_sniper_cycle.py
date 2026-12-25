@@ -7,6 +7,7 @@ import pytest
 from log_capture import capture_logs
 
 from bp_tools.core.config import AppConfig, UserToken
+from bp_tools.core import web_login
 from bp_tools.core.runner import RunnerContext
 from bp_tools.tools.item_sniper import bot as botmod
 from bp_tools.tools.item_sniper.models import ItemSniperConfig
@@ -49,7 +50,7 @@ class RecordingWeb:
 def bot(monkeypatch: pytest.MonkeyPatch):
     RecordingWeb.bought = []
     RecordingWeb.currencies = []
-    monkeypatch.setattr(botmod, "WebSession", RecordingWeb)
+    monkeypatch.setattr(web_login, "WebSession", RecordingWeb)
     monkeypatch.setattr(
         botmod.time, "sleep", lambda _s: None
     )  # skip role-restriction wait
@@ -197,3 +198,13 @@ def test_skipped_item_is_tried_again_only_when_its_price_changes(bot) -> None:
     _cycle(b, client, _raw(24, credits=450, rare=False))
     _cycle(b, client, _raw(24, credits=400, rare=False))
     assert RecordingWeb.bought == [24]
+
+
+def test_dry_run_does_not_buy_through_the_website(bot) -> None:
+    b, client, logs = bot
+    client.dry_run = True
+
+    _cycle(b, client, _raw(30))
+
+    assert RecordingWeb.bought == []
+    assert any("DRY RUN" in line for line in logs)

@@ -1,23 +1,18 @@
 import sys
 import time
-from pathlib import Path
 
 from bp_tools.core.api import RateLimiter
 from bp_tools.core.constants import RATE_LIMITS
 from bp_tools.core.contracts import BotBase
 from bp_tools.core.runner import RunnerContext
+from bp_tools.core.web_login import WebLoginMixin
+from bp_tools.core.web_session import WebSession
 
-
-from .constants import (
-    LOGIN_RETRY_BASE_SECONDS,
-    LOGIN_RETRY_MAX_SECONDS,
-    OWNED_CACHE_SECONDS,
-)
+from .constants import OWNED_CACHE_SECONDS
 from .models import ItemSniperConfig, ShopItem, UserSniperConfig
-from .web_session import PinRequired, WebRateLimited, WebSession
 
 
-class ItemSniperBot(BotBase[ItemSniperConfig]):
+class ItemSniperBot(WebLoginMixin, BotBase[ItemSniperConfig]):
     """
     Monitors newly listed items via the official API and auto-buys them.
 
@@ -54,12 +49,6 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         self._loop_iterations: int = 0
         self._newest_rare: str = ""
 
-        # Per-user web sessions (form purchases), created in initialize()
-        self._web_sessions: dict[str, WebSession] = {}
-        # Accounts waiting for an emailed PIN: username → PIN file path
-        self._pending_pins: dict[str, Path | None] = {}
-        # Accounts whose web login failed: username → (retry at, failures)
-        self._login_retries: dict[str, tuple[float, int]] = {}
         # Web purchases bypass ApiClient, so they get their own limiter per
         # account, using the API's trading-tier budget as a conservative cap.
         self._web_limiters: dict[str, RateLimiter] = {}
@@ -74,7 +63,7 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         for user_cfg in self.config.users:
             self._user_delays[user_cfg.username] = delay
 
-        self._login_web_sessions()
+        self._login_web_sessions([u.username for u in self.config.users])
 
         # Fetch initial wallets for all configured users
         for user_cfg in self.config.users:
@@ -83,148 +72,6 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
 
         # Seed the stock tracker so existing items aren't treated as "new"
         self._seed_tracker()
-
-    def _device_cookie_file(self, username: str) -> Path | None:
-        """Where the trusted-device cookie for *username* is kept (None = not kept)."""
-        config_dir = self._ctx.config_dir
-        if config_dir is None:
-            return None
-        return config_dir / "data" / "web_sessions" / f"{username}.json"
-
-    def _pin_file(self, username: str) -> Path | None:
-        """Where the emailed PIN for *username* is written (None = not kept)."""
-        config_dir = self._ctx.config_dir
-        if config_dir is None:
-            return None
-        return config_dir / "data" / "2fa" / f"{username}.pin"
-
-    def _password_for(self, username: str) -> str | None:
-        for token in self._ctx.config.users:
-            if token.username == username:
-                return token.password
-        return None
-
-    def _wait_for_pin(self, username: str, exc: Exception) -> None:
-        """Park *username* until a PIN file is filled in. Other bots keep running."""
-        self._web_sessions.pop(username, None)
-        pin_file = self._pin_file(username)
-        self._pending_pins[username] = pin_file
-        self._warn(f"[{username}] {exc}. Purchases paused until the PIN is written.")
-
-    def _login_web_sessions(self) -> None:
-        """Log in a web session for each configured user and report the result."""
-        tokens = {u.username: u for u in self._ctx.config.users}
-        for user_cfg in self.config.users:
-            username = user_cfg.username
-            token = tokens.get(username)
-            if token is None or not token.password:
-                self._info(f"[{username}] LOGIN SKIPPED — no password in config")
-                continue
-            self._login(username)
-
-    def _site_username(self, username: str) -> str:
-        """
-        The account's current name on BrickPlanet, from ``GET /me``.
-
-        Config usernames are labels for API tokens. After an account is
-        renamed on the site, the label no longer works in the login form.
-        """
-        data = self._ctx.clients[username].get_me().get("data") or {}
-        name = data.get("username") if isinstance(data, dict) else None
-        if not isinstance(name, str) or not name:
-            raise RuntimeError(f"[{username}] /me did not return a username.")
-        return name
-
-    def _new_web_session(
-        self, username: str, two_factor_code: str | None
-    ) -> tuple[WebSession, str]:
-        """Log in *username* under its current site name; return the session and name."""
-        login_name = self._site_username(username)
-        session = WebSession(
-            username=username,
-            password=self._password_for(username) or "",
-            two_factor_code=two_factor_code,
-            cookie_file=self._device_cookie_file(username),
-            pin_file=self._pin_file(username),
-            login_name=login_name,
-            proxy_pool=self._ctx.proxy_pool,
-        )
-        return session, login_name
-
-    @staticmethod
-    def _signed_in_as(username: str, login_name: str) -> str:
-        return "" if login_name == username else f" as {login_name}"
-
-    def _login(self, username: str) -> None:
-        """Log in one account; on failure, schedule another try."""
-        token = next(u for u in self._ctx.config.users if u.username == username)
-        try:
-            session, login_name = self._new_web_session(username, token.two_factor_code)
-        except PinRequired as exc:
-            self._login_retries.pop(username, None)
-            self._wait_for_pin(username, exc)
-            return
-        except ConnectionRefusedError as exc:
-            # The site rejected the credentials. Retrying the same password
-            # can't help and repeated bad logins can lock the account.
-            self._login_retries.pop(username, None)
-            self._error(
-                f"[{username}] LOGIN FAILED — {exc} Purchases stay off for this "
-                "account until the password in config.yaml is fixed and bp-tools "
-                "restarts."
-            )
-            return
-        except Exception as exc:
-            delay = self._schedule_login_retry(username, exc)
-            self._warn(
-                f"[{username}] LOGIN FAILED — {exc} Trying again in {delay:.0f}s."
-            )
-            return
-        self._web_sessions[username] = session
-        self._login_retries.pop(username, None)
-        self._info(f"[{username}] LOGIN OK{self._signed_in_as(username, login_name)}")
-
-    def _schedule_login_retry(self, username: str, exc: Exception) -> float:
-        """Record a failed login and return how long to wait before the next try."""
-        _, failures = self._login_retries.get(username, (0.0, 0))
-        failures += 1
-        delay = min(
-            LOGIN_RETRY_BASE_SECONDS * 2 ** (failures - 1), LOGIN_RETRY_MAX_SECONDS
-        )
-        if isinstance(exc, WebRateLimited):
-            delay = max(delay, exc.retry_after)
-        self._login_retries[username] = (time.monotonic() + delay, failures)
-        return delay
-
-    def _retry_logins(self) -> None:
-        """Try again for accounts whose login failed, once their wait is over."""
-        now = time.monotonic()
-        for username, (retry_at, _) in list(self._login_retries.items()):
-            if now >= retry_at:
-                self._login(username)
-
-    def _check_pins(self) -> None:
-        """Use any PIN written into a waiting account's PIN file, then delete the file."""
-        for username, pin_file in list(self._pending_pins.items()):
-            if pin_file is None or not pin_file.exists():
-                continue
-            pin = pin_file.read_text(encoding="utf-8").strip()
-            if not pin:
-                continue
-            pin_file.unlink()
-            del self._pending_pins[username]
-            try:
-                session, login_name = self._new_web_session(username, pin)
-                self._web_sessions[username] = session
-                signed_in_as = self._signed_in_as(username, login_name)
-                self._info(f"[{username}] LOGIN OK{signed_in_as} (PIN accepted)")
-            except PinRequired as exc:
-                self._wait_for_pin(username, exc)
-            except Exception as exc:
-                # Recreate the empty PIN file so a corrected PIN can be written.
-                self._warn(f"[{username}] PIN login failed — {exc}")
-                pin_file.touch(exist_ok=True)
-                self._pending_pins[username] = pin_file
 
     def _seed_tracker(self) -> None:
         """Poll rares and all items once to seed trackers without buying."""
@@ -316,21 +163,9 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
                 self._warn(f"Skipping malformed item — {exc}")
         return items
 
-    def _check_web_sessions(self) -> None:
-        """Re-login any web session older than 24 hours."""
-        for username, web_session in list(self._web_sessions.items()):
-            try:
-                web_session.ensure_fresh_session()
-            except PinRequired as exc:
-                self._wait_for_pin(username, exc)
-            except Exception as exc:
-                self._warn(f"[{username}] 24h session refresh failed — {exc}")
-
     def update(self) -> None:
         self._items_to_buy.clear()
-        self._check_pins()
-        self._retry_logins()
-        self._check_web_sessions()
+        self._maintain_web_sessions()
 
         client = self._next_get_client()
         rare_flag, label = self._resolve_poll_mode()
@@ -525,7 +360,7 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
             self._purchased.add((username, item.item_id))
             return
 
-        web_session = self._web_sessions.get(username)
+        web_session = self._web_logins.sessions.get(username)
         if web_session is None:
             self._warn(f"[{username}] No web session — skipping (web purchases only).")
             return
@@ -579,6 +414,9 @@ class ItemSniperBot(BotBase[ItemSniperConfig]):
         currency: str,
     ) -> None:
         """Purchase an item using the web form POST."""
+        if getattr(self._ctx.clients.get(username), "dry_run", False) is True:
+            self._info(f"[{username}] DRY RUN — not buying {item.name}.")
+            return
         try:
             self._web_limiter(username).acquire()
             result = web_session.buy_item(item_id=item.item_id, currency=currency)
