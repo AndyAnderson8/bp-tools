@@ -208,3 +208,66 @@ def test_dry_run_does_not_buy_through_the_website(bot) -> None:
 
     assert RecordingWeb.bought == []
     assert any("DRY RUN" in line for line in logs)
+
+
+def _paged_inventory(client: mock.Mock, pages: int) -> list[int]:
+    """Serve *pages* inventory pages (item IDs 1000, 1001, ...). Returns the reads."""
+    reads: list[int] = []
+
+    def get_inventory(per_page: int, page: int) -> dict[str, Any]:
+        reads.append(page)
+        return {
+            "data": [{"item": {"id": 999 + page}}],
+            "meta": {"last_page": pages},
+        }
+
+    client.get_inventory.side_effect = get_inventory
+    return reads
+
+
+def test_buying_does_not_wait_for_an_inventory_read(bot) -> None:
+    b, client, _ = bot  # initialize() already loaded the inventory
+    reads = _paged_inventory(client, 18)
+
+    _cycle(b, client, _raw(40))
+
+    assert RecordingWeb.bought == [40]
+    assert reads == []
+
+
+def test_aging_inventory_is_refreshed_one_page_per_cycle(bot) -> None:
+    b, client, _ = bot
+    reads = _paged_inventory(client, 3)
+    b._owned_refreshed["Revolt"] -= botmod.OWNED_CACHE_SECONDS
+
+    for expected in ([1], [1, 2], [1, 2, 3], [1, 2, 3]):
+        b.update()
+        assert reads == expected
+    assert b._owned["Revolt"] == {1000, 1001, 1002}
+
+
+def test_item_bought_during_a_refresh_still_counts_as_owned(bot) -> None:
+    b, client, _ = bot
+    _paged_inventory(client, 2)
+    b._owned_refreshed["Revolt"] -= botmod.OWNED_CACHE_SECONDS
+    b.update()
+
+    _cycle(b, client, _raw(41))
+    b.update()
+
+    assert b._owned["Revolt"] == {41, 1000, 1001}
+
+
+def test_failed_refresh_keeps_the_old_list_and_waits(bot) -> None:
+    b, client, logs = bot
+    b._owned["Revolt"] = {7}
+    b._owned_refreshed["Revolt"] -= botmod.OWNED_CACHE_SECONDS
+    client.get_inventory.reset_mock()
+    client.get_inventory.side_effect = RuntimeError("offline")
+
+    b.update()
+    b.update()
+
+    assert client.get_inventory.call_count == 1
+    assert b._owned_item_ids("Revolt") == {7}
+    assert sum("Inventory refresh failed" in line for line in logs) == 1

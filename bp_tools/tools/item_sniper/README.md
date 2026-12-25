@@ -9,6 +9,9 @@ Auto-buy new and restocked items from the BrickPlanet shop.
 - Buys instantly using the cheapest currency (credits or bits)
 - Claims free items, after checking they're still free
 - Tries a skipped item again if its price changes
+- Accounts buy one after another in the order you list them, so the first one gets the lower serial number
+- Waits 5 seconds before each purchase unless `dev-mode: true` is set at the top of `config.yaml`
+- Keeps each account's inventory loaded in the background, so checking what you own doesn't slow a purchase down
 - Supports multiple accounts with per-user spending caps
 - Round-robins GET requests across all configured accounts
 - Buys through the website, so each account needs its `password` in `api_tokens`. It signs in with the account's current BrickPlanet name, so a config username that's just a label (e.g., after a rename) still works

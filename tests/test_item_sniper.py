@@ -124,7 +124,8 @@ def test_inventory_is_cached_between_buys(make_bot) -> None:
     bot._buy_for_user(_shop_item(1), bot.config.users[0])
     bot._buy_for_user(_shop_item(2), bot.config.users[0])
 
-    assert api.inventory_calls == calls_after_init + 1  # one scan, then cache
+    assert calls_after_init == 1  # loaded at startup, so buying never waits
+    assert api.inventory_calls == calls_after_init
 
 
 def test_no_web_session_means_no_purchase(make_bot) -> None:
