@@ -17,6 +17,7 @@ from bp_tools.core.proxies import NoWorkingProxies, ProxyPool, working_pool
 from bp_tools.core.utils import log_event, log_print as print
 from bp_tools.core.utils import start_live, stop_live
 from bp_tools.core.wallet import WalletRegistry
+from bp_tools.core.web_login import WebLogins
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,7 @@ class RunnerContext:
     :param config_dir: Directory containing config.yaml (for DB path).
     :param proxy_pool: Proxies every request goes through (None = direct).
     :ivar wallets: Wallet balances shared by all bots (built from *clients*).
+    :ivar web_logins: Website sessions shared by all bots.
     """
 
     config: AppConfig
@@ -36,6 +38,7 @@ class RunnerContext:
     config_dir: Path | None = None
     proxy_pool: ProxyPool | None = None
     wallets: WalletRegistry = field(init=False)
+    web_logins: WebLogins = field(init=False, default_factory=WebLogins)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "wallets", WalletRegistry(self.clients))

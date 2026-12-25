@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from bp_tools.tools.item_sniper import web_session as ws
+from bp_tools.core import web_session as ws
 
 LOGIN_PAGE_URL = f"{ws._WEB_BASE}/login"
 HOME_URL = f"{ws._WEB_BASE}/home"
@@ -336,3 +336,44 @@ def test_free_item_uses_the_currency_from_its_own_buy_form(
 
     assert session.buy_item(1, currency="free")["success"] is True
     assert session._send.call_args.kwargs["data"]["currency"] == expected
+
+
+def test_open_crates_sends_the_quantity_and_returns_prize_names() -> None:
+    session = _bare_session()
+    session._token = "csrf"
+    reply = mock.Mock()
+    reply.json.return_value = {
+        "success": True,
+        "wonPrizes": [{"name": "Hat"}, {"name": "Sword"}],
+        "remainingCrates": 0,
+    }
+    session._send = mock.Mock(return_value=reply)  # type: ignore[method-assign]
+
+    assert session.open_crates(7, 2) == ["Hat", "Sword"]
+    call = session._send.call_args
+    assert call.args == ("POST", f"{ws._WEB_BASE}/shop/7/open-crate")
+    assert call.kwargs["json"] == {"quantity": 2}
+    assert call.kwargs["headers"]["X-CSRF-TOKEN"] == "csrf"
+
+
+def test_open_crates_reports_the_sites_reason() -> None:
+    session = _bare_session()
+    response = mock.Mock()
+    response.json.return_value = {"error": "You don't own that many."}
+    session._send = mock.Mock(  # type: ignore[method-assign]
+        side_effect=ws.HTTPError(response=response)
+    )
+
+    with pytest.raises(ws.WebSessionError, match="You don't own that many"):
+        session.open_crates(7, 2)
+
+
+def test_buy_item_sends_the_quantity() -> None:
+    session = _bare_session()
+    session._send = mock.Mock(  # type: ignore[method-assign]
+        side_effect=[FakeResponse(), FakeResponse(text="Successfully bought")]
+    )
+
+    session.buy_item(1, quantity=50)
+
+    assert session._send.call_args.kwargs["data"]["quantity"] == 50

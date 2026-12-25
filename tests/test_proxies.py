@@ -24,7 +24,7 @@ from bp_tools.core.proxies import (
     parse_proxy,
     working_pool,
 )
-from bp_tools.tools.item_sniper import web_session as ws
+from bp_tools.core import web_session as ws
 
 USER, PASSWORD = "login", "p@ss:word"
 

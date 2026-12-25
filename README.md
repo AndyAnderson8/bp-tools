@@ -89,6 +89,7 @@ dev-mode: false                     # true = skip the sniper's role-restriction 
 | rare_snagger | `8e61f94d-9ac5-4ca9-b1d9-ef60f0aa6a05` |
 | rare_offerer | `a3c2e7f1-5b8d-4f9a-b6e2-d9f1a4c8e3b7` |
 | network_trades | `b74aa307-f286-4dae-801c-43aaf6f5ab4a` |
+| crate_opener | `d11d1e6d-6b41-47ea-a3fa-84eee33bc2a9` |
 
 ### Proxies
 
@@ -238,6 +239,7 @@ The framework ships with a tiered rate limiter configured via `rate_limits.yaml`
 | `rare_snagger` | Buy rares listed far below their value | [README](bp_tools/tools/rare_snagger/README.md) |
 | `rare_offerer` | Send low credit offers on rares | [README](bp_tools/tools/rare_offerer/README.md) |
 | `network_trades` | Accept trades sent between your own accounts | [README](bp_tools/tools/network_trades/README.md) |
+| `crate_opener` | Buy and open new crates until you own every item | [README](bp_tools/tools/crate_opener/README.md) |
 
 ## Contributing
 

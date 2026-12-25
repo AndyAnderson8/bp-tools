@@ -73,3 +73,11 @@ tools:
       usernames:
         - "YourUsername"
         - "AltAccount"
+
+  - uuid: d11d1e6d-6b41-47ea-a3fa-84eee33bc2a9  # crate_opener
+    enabled: false                  # spends up to max-credits on every new crate
+    poll-interval: 6
+    config:
+      username: "YourUsername"
+      max-credits: 20000
+      buy-quantity: 50

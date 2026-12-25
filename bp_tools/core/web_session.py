@@ -12,10 +12,9 @@ import time
 from pathlib import Path
 from typing import Any, NoReturn
 
-from requests import Response, Session
+from requests import HTTPError, Response, Session
 
 from bp_tools.core.proxies import ProxyPool, configure_session, send
-
 from bp_tools.core.utils import log_event
 
 # BrickPlanet web base (not the API base)
@@ -32,6 +31,15 @@ _TOKEN_RE = re.compile(
     r'<input[^>]+name=["\']_token["\'][^>]+value=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
+
+
+def _json_error(exc: HTTPError) -> str:
+    """The site's own message from a failed JSON request, or the HTTP error."""
+    try:
+        data = exc.response.json()
+    except (AttributeError, ValueError):
+        return str(exc)
+    return str(data.get("error") or data.get("message") or exc)
 
 
 class WebSessionError(RuntimeError):
@@ -278,6 +286,15 @@ class WebSession:
     def _is_stale(self) -> bool:
         return time.time() - self._created_at >= SESSION_LIFETIME_SECONDS
 
+    @property
+    def paused(self) -> bool:
+        """True while waiting out a rate limit or a failed login."""
+        return time.time() < self._retry_at
+
+    def expire(self) -> None:
+        """Log in again before the next request."""
+        self._created_at = 0.0
+
     def ensure_fresh_session(self) -> None:
         """
         Re-login if the session is older than 24 hours.
@@ -308,6 +325,53 @@ class WebSession:
     # Public API
     # ------------------------------------------------------------------
 
+    def _require_ready(self) -> None:
+        """Raise unless requests can be sent now, renewing a day-old login."""
+        if time.time() < self._retry_at:
+            raise WebSessionError(
+                f"[{self.username}] Web session paused until backoff ends."
+            )
+        if self._is_stale():
+            self.ensure_fresh_session()
+            if self._is_stale():
+                raise WebSessionError(
+                    f"[{self.username}] Session expired and re-login is pending."
+                )
+
+    def item_page(self, item_id: int) -> str:
+        """HTML of an item's shop page, as this account sees it."""
+        self._require_ready()
+        response = self._send("GET", f"{_WEB_BASE}/shop/{item_id}")
+        self._extract_token(response)
+        return response.text
+
+    def open_crates(self, crate_id: int, quantity: int) -> list[str]:
+        """
+        Open *quantity* owned crates and return the names of the prizes.
+
+        :raises WebSessionError: If the site refuses.
+        """
+        self._require_ready()
+        try:
+            response = self._send(
+                "POST",
+                f"{_WEB_BASE}/shop/{crate_id}/open-crate",
+                json={"quantity": quantity},
+                headers={
+                    "X-CSRF-TOKEN": self._token,
+                    "Accept": "application/json",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+        except HTTPError as exc:
+            raise WebSessionError(f"[{self.username}] {_json_error(exc)}") from exc
+        data = response.json()
+        if not data.get("success"):
+            raise WebSessionError(
+                f"[{self.username}] {data.get('error') or 'Crates were not opened.'}"
+            )
+        return [str(prize.get("name", "?")) for prize in data.get("wonPrizes") or []]
+
     @staticmethod
     def _form_currency(page: str) -> str | None:
         """The currency value in the item page's own buy form, if it has one."""
@@ -329,6 +393,7 @@ class WebSession:
         self,
         item_id: int,
         currency: str = "credits",
+        quantity: int = 1,
     ) -> dict:
         """
         Purchase an item via the web form endpoint.
@@ -338,20 +403,12 @@ class WebSession:
 
         :param item_id: The shop item ID to purchase.
         :param currency: ``"credits"``, ``"bits"`` or ``"free"``.
+        :param quantity: Copies to buy in this one purchase.
         :returns: Dict with ``success`` bool and ``message`` str.
         :raises WebSessionError: If the session is stale and cannot be renewed yet.
         :raises WebRateLimited: If the site returned 429.
         """
-        if time.time() < self._retry_at:
-            raise WebSessionError(
-                f"[{self.username}] Web session paused until backoff ends."
-            )
-        if self._is_stale():
-            self.ensure_fresh_session()
-            if self._is_stale():
-                raise WebSessionError(
-                    f"[{self.username}] Session expired and re-login is pending."
-                )
+        self._require_ready()
 
         # Refresh the CSRF token by visiting the item page first
         item_page = self._send("GET", f"{_WEB_BASE}/shop/{item_id}")
@@ -368,7 +425,7 @@ class WebSession:
             data={
                 "_token": self._token,
                 "currency": currency_type,
-                "quantity": 1,
+                "quantity": quantity,
             },
             allow_redirects=True,
         )

@@ -6,6 +6,7 @@ from unittest import mock
 import pytest
 
 from bp_tools.core.config import AppConfig, UserToken
+from bp_tools.core import web_login
 from bp_tools.core.runner import RunnerContext
 from bp_tools.tools.item_sniper import bot as botmod
 from bp_tools.tools.item_sniper.models import ItemSniperConfig, ShopItem
@@ -72,7 +73,7 @@ class FakeWeb:
 @pytest.fixture()
 def make_bot(monkeypatch: pytest.MonkeyPatch):
     FakeWeb.buys = []
-    monkeypatch.setattr(botmod, "WebSession", FakeWeb)
+    monkeypatch.setattr(web_login, "WebSession", FakeWeb)
 
     def factory(api: FakeApi, password: str | None = "pw") -> botmod.ItemSniperBot:
         cfg = AppConfig(
