@@ -8,7 +8,11 @@ from bp_tools.core.runner import RunnerContext
 from bp_tools.core.web_login import WebLoginMixin
 from bp_tools.core.web_session import WebSession
 
-from .constants import OWNED_CACHE_SECONDS
+from .constants import (
+    INVENTORY_RETRY_SECONDS,
+    OWNED_CACHE_SECONDS,
+    OWNED_MAX_AGE_SECONDS,
+)
 from .models import ItemSniperConfig, ShopItem, UserSniperConfig
 
 
@@ -57,6 +61,9 @@ class ItemSniperBot(WebLoginMixin, BotBase[ItemSniperConfig]):
         # Per-user owned item IDs from /me/inventory, cached for a while
         self._owned: dict[str, set[int]] = {}
         self._owned_refreshed: dict[str, float] = {}
+        # Inventories being read page by page: username → (next page, IDs so far)
+        self._inventory_reads: dict[str, tuple[int, set[int]]] = {}
+        self._inventory_retry_at: float = 0.0
 
     def initialize(self) -> None:
         delay = 0.0 if self._ctx.dev_mode else 5.0
@@ -69,6 +76,11 @@ class ItemSniperBot(WebLoginMixin, BotBase[ItemSniperConfig]):
         for user_cfg in self.config.users:
             self._refresh_user_wallet(user_cfg.username)
         self._log_wallets()
+
+        # Load inventories now, so the first buy doesn't have to wait for them
+        for username in self._web_logins.sessions:
+            if username in self._user_delays:
+                self._owned_item_ids(username)
 
         # Seed the stock tracker so existing items aren't treated as "new"
         self._seed_tracker()
@@ -207,6 +219,8 @@ class ItemSniperBot(WebLoginMixin, BotBase[ItemSniperConfig]):
             self._detect_buyable(item)
 
         self._loop_iterations += 1
+        if not self._items_to_buy:
+            self._warm_inventories()
 
     def _pick_currency(
         self,
@@ -287,40 +301,72 @@ class ItemSniperBot(WebLoginMixin, BotBase[ItemSniperConfig]):
         """
         Item IDs in the user's backpack, from ``GET /me/inventory``.
 
-        Cached for ``OWNED_CACHE_SECONDS``; a successful buy adds to the cache.
+        Normally answered from memory, because :meth:`_warm_inventories` keeps
+        it current. Reads everything now only if that has fallen behind.
         Returns None if the inventory could not be read.
         """
-        now = time.time()
         cached = self._owned.get(username)
-        if cached is not None and now - self._owned_refreshed[username] < (
-            OWNED_CACHE_SECONDS
-        ):
+        age = time.time() - self._owned_refreshed.get(username, 0.0)
+        if cached is not None and age < OWNED_MAX_AGE_SECONDS:
             return cached
 
-        client = self._ctx.clients.get(username)
-        if client is None:
+        if self._ctx.clients.get(username) is None:
             return None
-
-        owned: set[int] = set()
-        page = 1
+        self._inventory_reads.pop(username, None)
         try:
-            while True:
-                payload = client.get_inventory(per_page=50, page=page)
-                for entry in payload.get("data", []):
-                    item_id = entry.get("item", {}).get("id")
-                    if isinstance(item_id, int):
-                        owned.add(item_id)
-                last_page = payload.get("meta", {}).get("last_page", 1)
-                if page >= last_page:
-                    break
-                page += 1
+            while not self._read_inventory_page(username):
+                pass
         except Exception as exc:
+            self._inventory_reads.pop(username, None)
             self._warn(f"[{username}] Inventory check failed — {exc}")
             return None
+        return self._owned[username]
 
+    def _read_inventory_page(self, username: str) -> bool:
+        """
+        Read the next inventory page. True once the whole inventory was read.
+
+        The previous list stays in use until then.
+        """
+        page, owned = self._inventory_reads.setdefault(username, (1, set()))
+        payload = self._ctx.clients[username].get_inventory(per_page=50, page=page)
+        for entry in payload.get("data", []):
+            item_id = entry.get("item", {}).get("id")
+            if isinstance(item_id, int):
+                owned.add(item_id)
+        if page < payload.get("meta", {}).get("last_page", 1):
+            self._inventory_reads[username] = (page + 1, owned)
+            return False
+
+        del self._inventory_reads[username]
+        # Keep items bought while the pages were being read.
+        owned |= {item_id for user, item_id in self._purchased if user == username}
         self._owned[username] = owned
-        self._owned_refreshed[username] = now
-        return owned
+        self._owned_refreshed[username] = time.time()
+        return True
+
+    def _warm_inventories(self) -> None:
+        """
+        Refresh aging inventories one page per cycle.
+
+        A full read takes several seconds. Doing it when an item drops would
+        delay the purchase, and doing it in one go would delay noticing it.
+        """
+        now = time.time()
+        if now < self._inventory_retry_at:
+            return
+        for user_cfg in self.config.users:
+            username = user_cfg.username
+            fresh = now - self._owned_refreshed.get(username, 0.0) < OWNED_CACHE_SECONDS
+            if fresh or username not in self._web_logins.sessions:
+                continue
+            try:
+                self._read_inventory_page(username)
+            except Exception as exc:
+                self._inventory_reads.pop(username, None)
+                self._inventory_retry_at = now + INVENTORY_RETRY_SECONDS
+                self._warn(f"[{username}] Inventory refresh failed — {exc}")
+            return
 
     def _skip_unaffordable(self, username: str, item: ShopItem) -> None:
         """Skip *item* for now; a price change makes it worth another look."""
