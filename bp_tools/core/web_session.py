@@ -435,6 +435,10 @@ class WebSession:
 
         # Check for success indicators in the response
         text = response.text
+        # The page says "You own this" after buying, too. It only means the item
+        # was owned before if it already said so before the purchase.
+        if "You own this" in text and "You own this" not in item_page.text:
+            return {"success": True, "message": "Purchase successful (web)"}
         if "You own this" in text:
             return {
                 "success": False,

@@ -160,7 +160,7 @@ def test_already_owned_is_reported_not_success() -> None:
     session = _bare_session()
     session._send = mock.Mock(  # type: ignore[method-assign]
         side_effect=[
-            FakeResponse(text='<input name="_token" value="t">'),
+            FakeResponse(text='<input name="_token" value="t"> You own this item'),
             FakeResponse(text="<p>You own this item</p>"),
         ]
     )
@@ -169,6 +169,21 @@ def test_already_owned_is_reported_not_success() -> None:
 
     assert result["already_owned"] is True
     assert result["success"] is False
+
+
+def test_owning_the_item_only_after_buying_is_a_success() -> None:
+    session = _bare_session()
+    session._send = mock.Mock(  # type: ignore[method-assign]
+        side_effect=[
+            FakeResponse(text='<input name="_token" value="t">'),
+            FakeResponse(text="<p>You own this item</p>"),
+        ]
+    )
+
+    result = session.buy_item(1)
+
+    assert result["success"] is True
+    assert "already_owned" not in result
 
 
 def _bare_session() -> ws.WebSession:
